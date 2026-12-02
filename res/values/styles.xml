@@ -1,0 +1,12 @@
+<resources>
+    <style name="IsoldeTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#546139</item>
+        <item name="android:colorControlActivated">#546139</item>
+        <item name="android:colorBackground">#F7F8F2</item>
+        <item name="android:windowBackground">#F0F1EC</item>
+        <item name="android:statusBarColor">#F0F1EC</item>
+        <item name="android:navigationBarColor">#F0F1EC</item>
+        <item name="android:textColorPrimary">#20251E</item>
+        <item name="android:textColorSecondary">#535D51</item>
+    </style>
+</resources>

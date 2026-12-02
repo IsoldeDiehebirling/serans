@@ -1,0 +1,13 @@
+# build outputs
+CaptureProbe.apk
+unsigned.apk
+aligned.apk
+classes/
+classes.jar
+dex/
+resources.zip
+*.idsig
+
+# system
+.DS_Store
+Thumbs.db
