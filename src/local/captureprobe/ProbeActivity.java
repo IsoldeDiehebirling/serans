@@ -109,6 +109,7 @@ public final class ProbeActivity extends Activity {
     private static final int AUDIO_SECONDS = 12;
     private static final int CAPTURE_NONE = 0;
     private static final int CAPTURE_SKIPPED = 1;
+    private static final int CAPTURE_SECURE = 2;
     private static final int SCREEN_CONSENT = 31;
     private static final String[] COLOR_NAMES = {"雾紫", "青绿", "雾蓝", "暖棕"};
     // Colors in each row are the gradient endpoints, border, icon tile, button, and accent.
@@ -135,7 +136,6 @@ public final class ProbeActivity extends Activity {
     private static final int CLOSED_STAGE_HEIGHT = 222;
     private static final int OPEN_STAGE_HEIGHT = 177;
     private SettingsPage currentPage;
-    private PhoneSessionLauncher phoneSessionLauncher;
     private WebView webView;
     private String statusText = "";
     private boolean analysisPending;
@@ -196,7 +196,6 @@ public final class ProbeActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         buildControls();
-        phoneSessionLauncher = new PhoneSessionLauncher(this, this::updateStatus);
         updateStatus(null);
         ScreenCaptureService.addStateListener(projectionListener);
         updateProjectionStatus();
@@ -226,9 +225,6 @@ public final class ProbeActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (phoneSessionLauncher != null) {
-            phoneSessionLauncher.destroy();
-        }
         ScreenCaptureService.removeStateListener(projectionListener);
         closeOverlay();
         analysisWorker.shutdownNow();
@@ -742,8 +738,6 @@ public final class ProbeActivity extends Activity {
             closeOverlay();
         } else if ("skip".equals(mode) || "secure".equals(mode)) {
             showOverlay("skip");
-        } else if ("phone-session-failed".equals(mode)) {
-            updateStatus("手机端隐私会话没有启动。请检查 Shizuku 状态后再试。");
         }
     }
 
@@ -770,9 +764,11 @@ public final class ProbeActivity extends Activity {
         overlay = view;
         try {
             view.manager.addView(view, window);
-        } catch (WindowManager.BadTokenException ex) {
+        } catch (RuntimeException ex) {
             overlay = null;
-            updateStatus("系统暂时无法显示悬浮窗。");
+            Log.w(TAG, "addView failed", ex);
+            updateStatus("系统暂时无法显示悬浮窗，请重试或检查悬浮窗权限。");
+            android.widget.Toast.makeText(this, "悬浮窗未能显示：" + ex.getClass().getSimpleName(), android.widget.Toast.LENGTH_LONG).show();
         }
     }
 
@@ -824,6 +820,15 @@ public final class ProbeActivity extends Activity {
         Log.i(TAG, "closeOverlay invoked");
         cancelMediaWork();
         if (overlay != null) {
+            long started = preferences.getLong("stat_overlayStart", 0L);
+            if (started > 0L) {
+                long elapsed = Math.max(0L, System.currentTimeMillis() - started);
+                preferences.edit()
+                        .putLong("stat_protectedMs", preferences.getLong("stat_protectedMs", 0L) + elapsed)
+                        .putInt("stat_blockCount", preferences.getInt("stat_blockCount", 0) + 1)
+                        .remove("stat_overlayStart")
+                        .apply();
+            }
             getSystemService(WindowManager.class).removeViewImmediate(overlay);
             overlay = null;
         }
@@ -832,19 +837,6 @@ public final class ProbeActivity extends Activity {
         updateStatus(null);
     }
 
-    private void showSkipUnavailable() {
-        updateStatus("当前系统不允许小窗跳过截屏，隐私模式没有开启。");
-        Intent shizuku = getPackageManager().getLaunchIntentForPackage(PhoneSessionLauncher.SHIZUKU_PACKAGE);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-                .setTitle("隐私模式无法开启")
-                .setMessage("请确认手机上的 Shizuku 正在运行，再点「开启隐私小窗」。"
-                        + "也可以用 Windows 启动器建立会话。")
-                .setNegativeButton("关闭", null);
-        if (shizuku != null) {
-            dialog.setPositiveButton("打开 Shizuku", (view, which) -> startActivity(shizuku));
-        }
-        dialog.show();
-    }
 
     private final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
         private final WindowManager manager = getSystemService(WindowManager.class);
@@ -938,7 +930,8 @@ public final class ProbeActivity extends Activity {
             if (width == widthDp && height == heightDp) {
                 return;
             }
-            saveDimensions(width, height);
+            widthDp = width;
+            heightDp = height;
             setDimensions();
             moveTo(startX, startY);
         }
@@ -968,12 +961,20 @@ public final class ProbeActivity extends Activity {
                             resizeFromCorner(dx, dy);
                         } else {
                             moveTo(startX + Math.round(dx), startY + Math.round(dy));
+                        }
+                    }
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP && dragging) {
+                        dragging = false;
+                        if (downAction == TOUCH_RESIZE) {
+                            saveDimensions(widthDp, heightDp);
+                        } else {
                             preferences.edit()
                                     .putInt("islandX", window.x)
                                     .putInt("islandY", window.y)
                                     .apply();
                         }
-                    } else if (event.getActionMasked() == MotionEvent.ACTION_UP && actionAt(event) == downAction) {
+                    }
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP && actionAt(event) == downAction) {
                         Log.i(TAG, "tap action=" + downAction);
                         // 其余空白区域不响应，避免误触收起
                         if (downAction == TOUCH_CLOSE) {
@@ -1071,18 +1072,14 @@ public final class ProbeActivity extends Activity {
         @Override
         public void surfaceCreated(SurfaceHolder holder) {
             ready = !"skip".equals(mode) || protectFromCapture();
-            if (!ready) {
-                post(() -> {
-                    if (overlay == this) {
-                        closeOverlay();
-                        showSkipUnavailable();
-                    }
-                });
-                return;
-            }
             drawCard();
             activeMode = mode;
-            updateStatus("小窗已开启。截屏和录屏里不会出现它。");
+            if (captureMode == CAPTURE_SECURE) {
+                updateStatus("小窗已开启；本机隐藏 API 不可用，已改用安全窗口防截屏。");
+                android.widget.Toast.makeText(ProbeActivity.this, "本机无法调用隐藏 API，已用安全窗口防截屏", android.widget.Toast.LENGTH_LONG).show();
+            } else {
+                updateStatus("小窗已开启。截屏和录屏里不会出现它。");
+            }
             Log.i(TAG, "Drawn mode=" + mode + " capture=" + captureMode
                     + " size=" + getWidth() + "x" + getHeight()
                     + " at=" + window.x + "," + window.y);
@@ -1093,10 +1090,17 @@ public final class ProbeActivity extends Activity {
                 captureMode = CAPTURE_SKIPPED;
                 return true;
             }
-            // 拿不到“从截屏里跳过这一层”的能力时，宁可不开窗，也不显示一个会被截进图的小窗。
-            captureMode = CAPTURE_NONE;
-            Log.w(TAG, "Skip-screenshot unavailable, refusing to show the window");
-            return false;
+            // 拿不到隐藏 API 时降级：给窗口加 FLAG_SECURE，系统层面同样不会出现在截图/录屏里。
+            captureMode = CAPTURE_SECURE;
+            Log.w(TAG, "Skip-screenshot unavailable, falling back to FLAG_SECURE");
+            try {
+                window.flags |= WindowManager.LayoutParams.FLAG_SECURE;
+                manager.updateViewLayout(this, window);
+            } catch (RuntimeException ex) {
+                Log.w(TAG, "FLAG_SECURE fallback failed", ex);
+                captureMode = CAPTURE_NONE;
+            }
+            return true;
         }
 
         @Override
@@ -1533,7 +1537,9 @@ public final class ProbeActivity extends Activity {
             try {
                 JSONObject state = new JSONObject();
                 state.put("theme", preferences.getInt("theme", 0) == 1 ? "night" : "day");
-                state.put("windowOpen", "skip".equals(activeMode));
+                state.put("windowOpen", overlay != null);
+                state.put("captureMode", captureMode == CAPTURE_SKIPPED ? "skip"
+                        : (captureMode == CAPTURE_SECURE ? "secure" : "none"));
                 state.put("status", statusText);
                 state.put("textZoom", preferences.getInt("webTextZoom", 100));
                 JSONObject stats = new JSONObject();
@@ -1542,6 +1548,13 @@ public final class ProbeActivity extends Activity {
                 stats.put("scanCount", preferences.getInt("stat_scanCount", 0));
                 stats.put("lastScanAt", preferences.getLong("stat_lastScan", 0L));
                 state.put("stats", stats);
+                state.put("sessions", stats.getInt("blockCount"));
+                state.put("scanCount", stats.getInt("scanCount"));
+                long protectedMs = stats.getLong("protectedMs");
+                long minutes = protectedMs / 60000L;
+                state.put("protectTime", minutes >= 60
+                        ? (minutes / 60) + " 小时 " + (minutes % 60) + " 分"
+                        : minutes + " 分钟");
                 state.put("quality", preferences.getString("renderQuality", "medium"));
                 state.put("screenAuthorized", ScreenCaptureService.isActive());
                 JSONObject settings = new JSONObject();
@@ -1566,6 +1579,25 @@ public final class ProbeActivity extends Activity {
         @JavascriptInterface
         public void saveTheme(String theme) {
             preferences.edit().putInt("theme", "night".equals(theme) ? 1 : 0).apply();
+        }
+
+        @JavascriptInterface
+        public void saveUiPref(String key, String value) {
+            preferences.edit().putString("ui_" + key, value).apply();
+        }
+
+        @JavascriptInterface
+        public String getUiPrefs() {
+            org.json.JSONObject o = new org.json.JSONObject();
+            try {
+                o.put("scheme", preferences.getString("ui_scheme", "auto"));
+                o.put("accent", preferences.getString("ui_accent", "#A94E6B"));
+                o.put("wallpaper", preferences.getString("ui_wallpaper", "paper"));
+                o.put("icons", preferences.getString("ui_icons", "line"));
+                o.put("font", preferences.getString("ui_font", "m"));
+            } catch (Exception ignored) {
+            }
+            return o.toString();
         }
 
         @JavascriptInterface

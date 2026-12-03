@@ -12,7 +12,7 @@ import android.webkit.WebViewClient;
 /** 新版 HTML 界面的容器：原样加载 assets/web/app-main-design-v11-native.html。 */
 final class WebShell {
 
-    static final String MAIN_PAGE = "file:///android_asset/web/app-main-design-v11-native.html";
+    static final String MAIN_PAGE = "file:///android_asset/web/v2.html";
 
     private WebShell() {
     }
