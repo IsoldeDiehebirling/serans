@@ -6,14 +6,14 @@ import android.content.res.Configuration;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.os.Bundle;
-import android.text.StaticLayout;
+
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.LinkedHashMap;
-import java.util.List;
+import java.lang.reflect.Method;
 import java.util.Map;
 
 /** Exercises the installed app's actual touch geometry without opening a window. */
@@ -42,80 +42,53 @@ public final class OverlayTouchProbe extends Instrumentation {
         ClassLoader app = getTargetContext().getClassLoader();
         Class<?> layout = app.loadClass("local.seransate.ProbeActivity$CardLayout");
         Object[] actions = app.loadClass("local.seransate.ProbeActivity$OverlayTouch").getEnumConstants();
-        Constructor<?> create = layout.getDeclaredConstructor(float.class, float.class, boolean.class,
-                boolean.class, boolean.class, boolean.class, DisplayMetrics.class);
+        Constructor<?> create = layout.getDeclaredConstructor(float.class, float.class, DisplayMetrics.class);
         create.setAccessible(true);
-
-        int sizeCount = 0;
-        int actionCount = 0;
-        float[][] sizes = {{144, 96}, {144, 124}, {240, 124}, {280, 148}};
-        for (float scale : new float[] {1f, 2f}) {
+        int checkedLayouts = 0;
+        int checkedTargets = 0;
+        float[][] sizes = {{220, 112}, {240, 124}, {280, 148}};
+        for (float scale : new float[]{1f, 2f}) {
             Configuration configuration = new Configuration(getTargetContext().getResources().getConfiguration());
             configuration.fontScale = scale;
             DisplayMetrics metrics = getTargetContext().createConfigurationContext(configuration)
                     .getResources().getDisplayMetrics();
             for (float[] size : sizes) {
-                for (boolean image : new boolean[] {false, true}) {
-                    for (boolean audio : new boolean[] {false, true}) {
-                        int subtitleStates = audio ? 2 : 1;
-                        for (int active = 0; active < subtitleStates; active++) {
-                            Object card = create.newInstance(size[0], size[1], image, audio,
-                                    active == 1, true, metrics);
-                            String profile = size[0] + "x" + size[1] + " at " + Math.round(scale * 100)
-                                    + "% font, image=" + image + ", audio=" + audio + ", subtitles=" + (active == 1);
-                            actionCount += validateActions(card, actions, size, profile);
-                            sizeCount++;
-                        }
-                    }
-                }
-            }
-            if (scale == 2f) {
-                validateScaledText(app, layout, create, metrics);
+                Object card = create.newInstance(size[0], size[1], metrics);
+                String profile = size[0] + "×" + size[1] + " at " + Math.round(scale * 100) + "%";
+                checkedTargets += validateActions(card, actions, size, profile);
+                checkedLayouts++;
+                validateText(app, layout, card, metrics, profile);
             }
         }
-        return "PASS " + sizeCount + " layout profiles, " + actionCount
-                + " hit boxes >=48dp, all inside the card with no overlapping actions; "
-                + "200% title measurements and synthetic Chinese/Latin body pagination fit the measured frames";
+        return "PASS " + checkedLayouts + " card layouts, " + checkedTargets
+                + " non-overlapping targets ≥48dp, and titles with scrollable 2-line text at 100% and 200%";
     }
 
-    private static void validateScaledText(ClassLoader app, Class<?> layout, Constructor<?> create,
-            DisplayMetrics metrics) throws ReflectiveOperationException {
-        Object empty = create.newInstance(240f, 341f / metrics.density, true, false, false, false, metrics);
+    private static void validateText(ClassLoader app, Class<?> layout, Object card, DisplayMetrics metrics,
+            String profile) throws ReflectiveOperationException {
         Paint title = new Paint(Paint.ANTI_ALIAS_FLAG);
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, metrics) / metrics.density);
-        float titleHeight = title.descent() - title.ascent();
-        float titleSpace = number(empty, "bodyBottom") - number(empty, "bodyTop");
-        if (titleHeight > titleSpace || title.measureText("隐私小窗") > 224f) {
-            throw new AssertionError("200% title exceeds the available area");
+        RectF body = field(card, "body");
+        RectF close = field(card, "closeHit");
+        if (title.descent() - title.ascent() > number(card, "headerHeight")
+                || title.measureText("分析失败") > close.left - body.left - 16f) {
+            throw new AssertionError(profile + ": 200% title exceeds the available area");
         }
-        Object withBody = create.newInstance(240f, 418f / metrics.density, true, false, false, true, metrics);
-        Class<?> paged = app.loadClass("local.seransate.ProbeActivity$PagedText");
-        Constructor<?> constructor = paged.getDeclaredConstructor(String.class, int.class, layout);
+        Class<?> bodyClass = app.loadClass("local.seransate.ProbeActivity$OverlayText");
+        Constructor<?> constructor = bodyClass.getDeclaredConstructor(String.class, layout);
         constructor.setAccessible(true);
-        Object page = constructor.newInstance("海岸小径布满湿润石块。The path turns near the station.\n"
-                + "淡水和灯光倒映在水里。中文标点、拉丁字母 gyjp 和第二行都应该完整。", 0, withBody);
-        Field textField = paged.getDeclaredField("text");
-        Field startsField = paged.getDeclaredField("starts");
-        textField.setAccessible(true);
-        startsField.setAccessible(true);
-        StaticLayout text = (StaticLayout) textField.get(page);
-        List<?> starts = (List<?>) startsField.get(page);
-        if (starts.size() < 2) {
-            throw new AssertionError("Synthetic body must exercise pagination");
-        }
-        float available = number(withBody, "bodyBottom") - number(withBody, "bodyTop");
-        for (int index = 0; index < starts.size(); index++) {
-            int firstLine = (int) starts.get(index);
-            int endLine = index + 1 < starts.size() ? (int) starts.get(index + 1) : text.getLineCount();
-            if (text.getLineTop(endLine) - text.getLineTop(firstLine) > available) {
-                throw new AssertionError("200% body page " + index + " is vertically clipped");
-            }
-            for (int line = firstLine; line < endLine; line++) {
-                if (text.getLineWidth(line) > text.getWidth() + 0.5f) {
-                    throw new AssertionError("200% body line " + line + " is horizontally clipped");
-                }
-            }
+        Object contents = constructor.newInstance("雨天站台。\n行人撑伞。\nThe path turns.\n字幕末尾。", card);
+        Method visible = bodyClass.getDeclaredMethod("visibleText", int.class);
+        Method max = bodyClass.getDeclaredMethod("maxScroll");
+        visible.setAccessible(true);
+        max.setAccessible(true);
+        int maximum = (int) max.invoke(contents);
+        String first = visible.invoke(contents, 0).toString();
+        String last = visible.invoke(contents, maximum).toString();
+        if (maximum <= 0 || !first.startsWith("雨天站台。") || !last.endsWith("字幕末尾。")
+                || first.trim().split("\\R").length > 2 || last.trim().split("\\R").length > 2) {
+            throw new AssertionError(profile + ": body does not expose complete first and last lines");
         }
     }
 
@@ -142,16 +115,16 @@ public final class OverlayTouchProbe extends Instrumentation {
                     addTarget(confirmation, name, field(card, "cancel"), size, profile);
                     checked++;
                     break;
-                case "RESIZE":
-                    addTarget(normal, name, field(card, "resize"), size, profile);
+                case "COPY":
+                    addTarget(normal, name, field(card, "copy"), size, profile);
                     checked++;
                     break;
-                case "PREVIOUS_PAGE":
-                    addTarget(normal, name, field(card, "previous"), size, profile);
+                case "ASK_AGAIN":
+                    addTarget(normal, name, field(card, "askAgain"), size, profile);
                     checked++;
                     break;
-                case "NEXT_PAGE":
-                    addTarget(normal, name, field(card, "next"), size, profile);
+                case "MORE":
+                    addTarget(normal, name, field(card, "more"), size, profile);
                     checked++;
                     break;
                 default:
@@ -160,12 +133,6 @@ public final class OverlayTouchProbe extends Instrumentation {
         }
         if (checked != 6) {
             throw new AssertionError("Expected five stage 1 controls and the confirm-close variant");
-        }
-        for (String field : new String[] {"modeTag", "analyze", "audio", "subtitle"}) {
-            RectF chip = field(card, field);
-            if (!chip.isEmpty()) {
-                addNonOverlapping(normal, field, chip, profile);
-            }
         }
         return checked;
     }

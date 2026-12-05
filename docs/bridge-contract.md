@@ -113,7 +113,7 @@ Token 数值来自服务商响应，未返回的指标以 `null` 表示。按模
 
 ## 持久化与截图保护
 
-- `appearance` 保存主题、`color`、`opacity`、`widthDp`、`heightDp`、`overlayPositionX`、`overlayPositionY`、`compatibilityWindow`、`note`、`web_*`、`webTextZoom`、`renderQuality`、`conversationAccess` 和旧版统计。窗口位置按可移动范围的比例保存，工作区授权由 Android 保留。
+- `appearance` 保存主题、`color`、`opacity`、`overlayCardSize`、`overlayPositionX`、`overlayPositionY`、`compatibilityWindow`、`note`、`web_*`、`webTextZoom`、`renderQuality`、`conversationAccess` 和旧版统计。`overlayCardSize` 使用 `SMALL`、`MEDIUM`、`LARGE`。首次读取时按旧 `widthDp` 推断档位。窗口位置按可移动范围的比例保存，工作区授权由 Android 保留。
 - 分析配置单独保存在 `analysis_profile`，密钥使用 AES-GCM 与 Android Keystore。问答与用量写入 `analysis-history.db`。
 - 默认使用内置无线调试为当前应用启动严格会话，再用 `SurfaceControl.Transaction#setSkipScreenshot` 排除小窗图层。任何严格后端失败都停止开窗。用户可分别选择其它后端，或明确打开已通过两次确认的 `FLAG_SECURE` 兼容模式。兼容保护可能阻止截屏或在录屏里留下黑块，窗口开启期间识图会提示先关闭兼容小窗。
 - 抓帧后先在本机检查画面。近黑像素超过采样像素的三分之二时，识图返回画面不可用的提示，不提交模型请求。画面本身过暗和系统遮挡都可能触发该提示。

@@ -591,8 +591,8 @@ input[type="range"] { width: 100%; min-height: 30px; margin: 0; }
   display: grid;
   width: fit-content;
   max-width: 100%;
-  min-height: 46px;
-  min-width: min(100%, 156px);
+  min-height: 40px;
+  min-width: min(100%, 96px);
   align-content: center;
   padding: 8px 13px;
   color: #f2efe4;
@@ -612,18 +612,25 @@ input[type="range"] { width: 100%; min-height: 30px; margin: 0; }
 .window-preview[data-color-index="3"] { --preview-accent: #ffc79d; }
 .window-preview[data-corners="false"] { border-radius: 4px; }
 .window-preview[data-highlight="true"] { --preview-highlight: color-mix(in srgb, var(--preview-accent) 19%, transparent); }
+.window-preview[data-form="ball"] { width: 40px; min-width: 40px; border-radius: 50%; padding: 0; justify-items: center; }
+.window-preview[data-form="ball"] .preview-bar { justify-content: center; }
+.window-preview:not([data-form="pill"]) .preview-pill-label,
+.window-preview:not([data-form="card"]) .preview-card-label { display: none; }
+.window-preview[data-form="pill"] .preview-bar::after { content: "›"; margin-inline-start: auto; opacity: .7; }
+.window-preview[data-form="card"] .preview-bar::after { content: "×"; margin-inline-start: auto; }
 .window-preview[aria-expanded="true"] {
   width: min(100%, 240px);
   min-height: 124px;
   align-content: start;
-  grid-template-rows: minmax(41px, auto) minmax(52px, auto);
-  padding-block: 0 29px;
+  grid-template-rows: minmax(41px, auto) minmax(52px, auto) minmax(29px, auto);
+  padding-block: 0;
 }
 .window-preview[aria-expanded="true"][data-corners="false"] { border-radius: 5px; }
 .preview-bar { display: flex; align-items: center; gap: 7px; font-weight: 675; }
-.preview-dot { width: 7px; height: 7px; flex: none; background: var(--preview-accent); border-radius: 50%; }
+.preview-dot { width: 9px; height: 9px; flex: none; background: #58c08a; border-radius: 50%; }
 .preview-body { display: grid; align-content: center; gap: 4px; border-top: 1px solid #ffffff17; color: #cfc6bd; font-size: 11.5px; line-height: 17px; }
-.preview-title { color: #f2ede7; font-weight: 690; }
+.preview-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; font-size: 11px; }
+.preview-actions > span { padding: 5px 2px; align-self: start; text-align: center; border-radius: 8px; background: #ffffff10; }
 
 .result-card, .empty-state {
   min-width: 0;

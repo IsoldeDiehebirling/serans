@@ -171,9 +171,10 @@
         <div class="panel">
           <div class="panel-heading"><h2 data-en="Preview">小窗预览</h2></div>
           <div class="preview-stage">
-            <button class="window-preview" id="appearanceToggle" type="button" aria-expanded="false" data-color-index="0" data-corners="true" data-highlight="true">
-              <span class="preview-bar"><span class="preview-dot"></span><span data-en="Privacy window">隐私小窗</span></span>
-              <span class="preview-body" hidden><span class="preview-title" data-en="Model result">模型结果</span><span data-en="Analysis results and live captions appear here.">分析结果与实时字幕会显示在这里。</span></span>
+            <button class="window-preview" id="appearanceToggle" type="button" aria-label="切换小窗形态预览" data-en-label="Cycle through window previews" data-form="ball" aria-expanded="false" data-color-index="0" data-corners="true" data-highlight="true">
+              <span class="preview-bar" aria-hidden="true"><span class="preview-dot"></span><span class="preview-pill-label" data-en="Protected">保护中</span><span class="preview-card-label" data-en="Analysis result">分析结果</span></span>
+              <span class="preview-body" hidden aria-hidden="true" data-en="Rain continues on the platform. Lights reflect in the puddles.">站台仍在下雨。远处的灯光倒映在积水里。</span>
+              <span class="preview-actions" hidden aria-hidden="true"><span data-en="Copy">复制</span><span data-en="Ask again">再问</span><span>⋯</span></span>
             </button>
           </div>
           <div class="field">
@@ -228,7 +229,7 @@
           <div class="field font-field"><div class="range-row"><label for="zoomSlider" data-en="Text size">文字大小</label><output id="zoomValue" for="zoomSlider">100%</output></div><input id="zoomSlider" type="range" min="80" max="200" step="5" value="100"><button class="button quiet" id="zoomReset" type="button" data-en="Restore default">恢复默认</button></div>
         </div>
         <div class="panel" id="settingsAboutPanel">
-          <div class="panel-heading"><h2 data-en="About SERANS-ATE">关于 SERANS-ATE</h2><span class="row-value" id="aboutVersion">0.20.6</span></div>
+          <div class="panel-heading"><h2 data-en="About SERANS-ATE">关于 SERANS-ATE</h2><span class="row-value" id="aboutVersion">0.20.7</span></div>
           <p class="field-help" data-en="Sidebar, motion, settings search, catalog parsing, and usage aggregation adapted from DSH Go.">侧栏、动效、设置搜索、模型解析和用量统计移植自 DSH Go。</p>
           <p class="field-help" data-en="Built-in wireless debugging adapts Shizuku's Apache-licensed pairing code. The external Shizuku backend uses the MIT-licensed Shizuku API.">内置无线调试改编自 Shizuku 的无线配对代码，采用 Apache 2.0 许可。外部 Shizuku 后端使用 MIT 许可的 Shizuku API。</p>
           <button type="button" class="button quiet" id="licenseOpen" data-en="Open-source notice">开源代码说明</button>

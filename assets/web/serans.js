@@ -762,7 +762,7 @@
   }
 
   function renderSettingsHub() {
-    const version = typeof state.versionName === "string" && state.versionName ? state.versionName : "0.20.6";
+    const version = typeof state.versionName === "string" && state.versionName ? state.versionName : "0.20.7";
     if ($("aboutVersion")) text("aboutVersion", version);
     settingsHub?.update({
       lang: language, model, access: t(...accessTitles[access]),
@@ -1220,9 +1220,12 @@
   $("licenseOpen").addEventListener("click", () => $("licenseSheet").showModal());
   $("appearanceToggle").addEventListener("click", event => {
     const preview = event.currentTarget;
-    const expanded = preview.getAttribute("aria-expanded") !== "true";
+    const nextForm = { ball: "pill", pill: "card", card: "ball" }[preview.dataset.form];
+    const expanded = nextForm === "card";
+    preview.dataset.form = nextForm;
     preview.setAttribute("aria-expanded", String(expanded));
     preview.querySelector(".preview-body").hidden = !expanded;
+    preview.querySelector(".preview-actions").hidden = !expanded;
   });
   swatches.forEach(button => button.addEventListener("click", () => {
     style.color = Number(button.dataset.color);
