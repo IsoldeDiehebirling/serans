@@ -1,103 +1,102 @@
-# Serans · 隐私小窗
+# Serans-ATE · 隐私小窗
 
-把「屏幕遮挡」和「屏幕分析」放进一颗悬浮卡片里的 Android 应用。所有识别都在你自己的 API Key 下完成，不经过第三方服务端。
+在手机上开一扇「截图和录屏里都看不见」的小窗，用它遮挡画面、读屏分析、听音和实时字幕。
+识别走你自己的 API Key，不经过第三方服务端。
 
-<p align="center">
-  <img src="screenshots/home.png" width="260" alt="首页">
-  <img src="screenshots/analysis.png" width="260" alt="屏幕分析">
-  <img src="screenshots/dark.png" width="260" alt="深色主题">
-</p>
+当前版本 **0.20.6**（`local.seransate`，versionCode 29，Android 12+ / minSdk 31 / target 34）。
 
-## 功能
+## 隐私小窗：三种形态
 
-- **隐私小窗**：可拖动、可缩放的悬浮卡片，遮挡当前画面；二次确认后关闭。
-- **屏幕分析**：一键抓取当前屏幕，交给 OpenAI 兼容的视觉模型识别，结果卡片留在记录里。
-- **识图**：主界面或小窗内直接发起，不必来回切应用。
-- **防截屏**：优先使用系统隐藏 API 让小窗不进截图/录屏；拿不到时自动降级 `FLAG_SECURE`，**遮挡功能不受影响**。
-- **主题系统**：浅色 / 深色 / 跟随系统、3 套壁纸、6 种强调色、4 档字号，全部持久化。
-- **无 Shizuku 依赖**：不需要装额外框架，装完授权悬浮窗即可使用。
+| 形态 | 尺寸 | 用途 |
+|---|---|---|
+| 球 | 40×40dp | 只表示「在工作」，贴边半隐藏，可拖动吸附 |
+| 胶囊 | 96×40dp | 一行状态：分析中 / 已读屏 / 失败 |
+| 卡片 | 240×124dp | 三层：状态与标题 / 两行结果 / 复制·再问·⋯ |
+
+小窗开启后**不出现在截图与录屏里，底层画面完整保留、没有黑块**。
+实现方式是通过系统图层排除（`setSkipScreenshot`），因此需要一台能拿到特权会话的设备 —— 见下面的「严格小窗后端」。
+
+## 严格小窗后端（三选一，默认内置无线调试）
+
+| 后端 | 依赖 | 重启后 |
+|---|---|---|
+| 内置无线调试（默认） | 开发者选项里的「无线调试」，首次配对一次 | 需重新配对 |
+| Root | 自行刷入 Magisk 等 | 永久有效 |
+| Shizuku | 另装 Shizuku 服务 | 需重新拉起服务 |
+
+设置 → 严格小窗后端 里可随时切换，界面会显示每个后端的真实状态。
+三者都不可用时，App 会明确报错并给出处理入口，**不会静默降级**；兼容模式（`FLAG_SECURE`，截图里是黑块）需要你主动开启并确认两次。
 
 ## 安装
 
-到 [Releases](../../releases) 下载最新 `Serans.apk`：
-
 ```bash
-adb install -r Serans.apk
-adb shell appops set local.captureprobe SYSTEM_ALERT_WINDOW allow
+adb install -r Serans-ATE-0.20.6.apk
 ```
 
-要求 Android 12+（minSdk 31 / target 34）。
+首次打开严格小窗时：
 
-可选：让系统允许 App 调用隐藏 API，小窗就能用「从截图里跳过」而不是 `FLAG_SECURE` 兜底：
+- 默认后端：按页面提示打开「开发者选项 → 无线调试」，用配对码完成一次配对；
+- Root 后端：在 Root 管理器里给 `serans-ate` 授权（Magisk 31.1 起不再弹授权框，需在「超级用户」页手动添加）；
+- Shizuku 后端：保持 Shizuku 服务在运行并授权本应用。
 
-```bash
-adb shell settings put global hidden_api_blacklist_exemptions \
-'Landroid/view/SurfaceControl$Transaction;->setSkipScreenshot(Landroid/view/SurfaceControl;Z)Landroid/view/SurfaceControl$Transaction;'
-```
+## 功能
 
-> 部分 ROM（vivo 等）会**静默吞掉**这条命令（返回 0 但不落盘）。可自查：
->
-> ```bash
-> settings get global hidden_api_blacklist_exemptions | grep -q setSkipScreenshot \
->   && echo OK || echo 'BLOCKED：本机禁止 adb 改设置'
-> ```
->
-> BLOCKED 也能正常用，App 会自动走安全窗口兜底。
+- **屏幕识图**：抓一帧交给 OpenAI 兼容的视觉模型，结果留在本机记录。
+- **听音搜索**：识别正在播放的声音。
+- **实时字幕**：随声音在小窗显示。
+- 屏幕共享与开窗是**两个独立动作**：开小窗不会触发录屏授权，只有真正分析/听音/字幕时才申请。
+- 密钥用 AES-GCM + AndroidKeyStore 加密保存在本机，绑定设备，界面不回显。
 
-## 识图配置
-
-设置页填写任意 OpenAI 兼容的视觉接口即可，默认适配阿里云百炼：
-
-| 项 | 值 |
-|---|---|
-| 地址 | `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions` |
-| 模型 | `qwen3-vl-plus` |
-| 密钥 | 你自己的 DashScope API Key |
-
-密钥用 AES-GCM + AndroidKeyStore 加密保存在本机，**绑定设备**，界面不回显。
+识图配置：设置 → API 账号，默认适配阿里云百炼（`https://dashscope.aliyuncs.com/compatible-mode/v1`）。
 
 ## 构建
 
-无需 Gradle，`build.ps1` 直接调用 aapt2 / javac / d8 / apksigner：
+无需 Gradle，`build.ps1` 直接调用 aapt2 / javac / d8 / apksigner。需要 JDK 17、Android SDK Platform 34、Build Tools 34.0.0、Python 3。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 `
+  -AndroidSdk "$env:ANDROID_HOME" -JdkPath "$env:JAVA_HOME" `
+  -Keystore .\probe.jks -VersionCode 29 -VersionName 0.20.6
 ```
 
-产物 `CaptureProbe.apk`，使用仓库内 `probe.jks`（开发用签名，storepass `android`，请自行替换）。
+`probe.jks` 是开发用签名（storepass `android`）。**覆盖升级必须用同一把 keystore**，否则会因签名不一致而必须卸载重装。
 
 ## 结构
 
 ```
-src/local/captureprobe/
-  ProbeActivity.java        WebView 壳 + JS 桥 + 悬浮窗 Canvas 绘制
-  SplashOverlay.java        应用内开屏覆盖层
-  WebShell.java             WebView 初始化
-  AnalysisProvider.java     识图请求与加密配置
-  ScreenCaptureService.java MediaProjection 截图/录音
-assets/web/v2.html          全部界面（原生 HTML/CSS/JS，无框架）
-assets/fonts/               JetBrains Mono（代码/数字）
-res/                        manifest 资源与图标
-docs/                       桥接契约、设计、动效说明
+src/local/seransate/     Java 源码（30 个文件）
+  ProbeActivity.java         窗口宿主 + Canvas 绘制（球 / 胶囊 / 卡片）
+  PrivacyBackend*.java       三后端抽象、控制器与状态
+  WirelessBackend.java       内置无线调试（adb 客户端 + 配对）
+  RootBackend.java           su 启动的仪器化会话
+  ShizukuBackend.java        Shizuku 服务
+  AnalysisProvider.java      识图请求
+  ScreenCaptureService.java  MediaProjection
+assets/web/                    界面（原生 HTML/CSS/JS，无框架）
+dependencies/                  adb / conscrypt / Shizuku API 的 jar 与 so
+docs/                         桥接契约、设计、动效
+tests/                        契约对账、触摸与后端冒烟测试
 ```
 
-## 设计与致谢
+## 第三方与许可
 
-- 界面语言参考 [DSH Go](https://github.com/ccch1mneyyy/dsh-Go)（AGPL-3.0）：暖色壁纸、半透明面板、胶囊控件与主题系统。**未复制其 Dart 代码**，仅借鉴视觉结构。
-- [JetBrains Mono](https://www.jetbrains.com/lp/mono/)（OFL-1.1）用于等宽字体。
-- 图标为项目自绘 SVG。
+本项目以 **AGPL-3.0** 发布，见 `LICENSE`。
+侧栏、会话分组、页面进场等界面代码改编自 [DSH Go](https://github.com/ccch1mneyyy/dsh-Go)（AGPL-3.0）；
+隐私会话启动改编自 [Shizuku](https://github.com/RikkaApps/Shizuku)（Apache-2.0）；
+无线调试使用 Conscrypt（Apache-2.0）与 BoringSSL。
+完整署名与版本号见 `THIRD_PARTY_NOTICES.md` 与 `assets/` 下的许可全文。
 
 ## 更新日志
 
-### v0.16
-- 界面整体重做：抽屉导航、主题系统（壁纸 / 配色 / 字号 / 明暗）、深色模式
-- **修复**：防截屏不可用导致小窗完全打不开（改为 `FLAG_SECURE` 降级）
-- 移除 Shizuku 依赖与相关代码、权限、jar
-- 修复计数与开窗状态不同步、关闭后计数不累加
+### 0.20.6
+- 小窗三态：球 / 胶囊 / 卡片；卡片分「状态 / 结果 / 动作」三层
+- 背景改为中性纯色 + 1dp 描边，配色只影响强调色；字号改用 sp 并跟随系统
+- 全部命中区 ≥48dp，TalkBack 可读；200% 字号不裁切
+- 位置记忆与左右吸附；连续拖拽不再误触发系统返回
 
-### v0.15
-- 首个公开版本
+### 0.20.5
+- 严格小窗后端三选一（内置无线调试 / Root / Shizuku），默认内置无线调试
+- 撤销窗口权限后状态 3 秒内同步；窗口关闭可重复执行
 
-## License
-
-MIT
+### 0.20.3
+- Magisk 首次授权引导；屏幕共享与开窗解耦

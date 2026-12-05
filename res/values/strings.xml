@@ -1,3 +1,4 @@
 <resources>
-    <string name="app_name">Serans</string>
+    <string name="app_name">serans-ate</string>
+    <color name="ate_icon_background">#2C231D</color>
 </resources>

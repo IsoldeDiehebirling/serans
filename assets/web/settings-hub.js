@@ -1,0 +1,454 @@
+/*
+ * Settings query normalization and ranking ported from DSH Go
+ * app/lib/ui/settings/search/settings_search.dart (AGPL-3.0, see bundled notice).
+ * Token formatting adapted from examples/plugins/dsh-go-example-usage/lib/tally.js.
+ * Upstream: https://github.com/ccch1mneyyy/dsh-Go/tree/17a677a78713d7f3e1a3f82024466d369383e2e0
+ *
+ * MIT License
+ * Copyright (c) 2026 DSH-TUI (ccch1mneyyy)
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+(() => {
+  "use strict";
+
+  const groups = [
+    { label: ["AI", "AI"], tone: "blue", entries: [
+      { id: "models", icon: "scan", label: ["模型", "Models"], keywords: ["API", "密钥", "供应商", "provider", "模型列表"], state: "model" },
+      { id: "access", icon: "shield", label: ["权限", "Conversation permissions"], keywords: ["自动审查", "完全权限", "工作区内查看", "不可查看", "review", "access"], state: "access" },
+      { id: "personalization", icon: "compose", label: ["个性化", "Personalization"], keywords: ["语言", "字号", "文字大小", "主题", "language", "font size"] },
+      { id: "magicContext", icon: "threads", label: ["Magic Context", "Magic Context"], keywords: ["上下文", "历史对话", "context", "previous chats"], state: "magicContext" },
+    ] },
+    { label: ["能力", "Tools"], tone: "gold", entries: [
+      { id: "analysis", icon: "scan", label: ["识图、听音与字幕", "Screen, audio and captions"], keywords: ["分析", "语音", "投屏", "识图模式", "听音搜索模式", "字幕模式", "capture"], page: "analysis" },
+      { id: "webSearch", icon: "search", label: ["联网搜索", "Web search"], keywords: ["联网", "网络", "浏览器", "browser", "search engine"], state: "webSearch" },
+      { id: "workspace", icon: "threads", label: ["工作区", "Workspace"], keywords: ["文件", "目录", "授权", "file", "folder"], state: "workspace" },
+      { id: "plugins", icon: "quick", label: ["插件", "Plugins"], keywords: ["工具", "内置", "token", "扩展", "extension"] },
+      { id: "privacy", icon: "window", label: ["隐私小窗", "Privacy window"], keywords: ["悬浮窗", "浮窗", "overlay"], page: "privacy" },
+      { id: "privacyBackends", icon: "shield", label: ["严格小窗后端", "Strict window backend"],
+        keywords: ["无线调试", "配对", "Root", "Shizuku", "wireless debugging", "pairing"],
+        state: "privacyBackendName", page: "backends" },
+      { id: "compatibilityWindow", icon: "shield", label: ["小窗兼容模式", "Window compatibility mode"],
+        note: ["允许手动打开兼容小窗。启用需确认两次，可能阻止截图。", "Allow opening the compatibility window manually. Enabling requires two confirmations and may block screenshots."],
+        keywords: ["截屏", "保护", "降级", "capture", "compatibility"], state: "compatibilityWindow", toggle: true },
+      { id: "island", icon: "window", label: ["灵动岛", "Island shortcut"], keywords: ["快捷方式", "状态栏", "胶囊", "capsule", "shortcut"], state: "island" },
+    ] },
+    { label: ["设备", "Device"], tone: "green", entries: [
+      { id: "notifications", icon: "mark", label: ["通知", "Notifications"], keywords: ["提醒", "通知权限", "alerts"], state: "notifications" },
+      { id: "performance", icon: "mark", label: ["性能", "Performance"], keywords: ["动画", "减少动态效果", "低功耗", "motion", "animation"] },
+      { id: "background", icon: "window", label: ["后台运行", "Background activity"], keywords: ["电池", "电量", "省电", "battery"], state: "background" },
+      { id: "systemPermissions", icon: "shield", label: ["系统权限", "System permissions"], keywords: ["悬浮窗权限", "麦克风", "屏幕共享", "安卓", "Android", "microphone"] },
+    ] },
+    { label: ["应用", "App"], tone: "violet", entries: [
+      { id: "appearance", icon: "palette", label: ["外观", "Appearance"], keywords: ["小窗外观", "配色", "透明度", "边框", "theme", "color"], page: "appearance" },
+      { id: "usage", icon: "mark", label: ["Token 用量", "Token usage"], keywords: ["统计", "代币", "费用", "用量", "缓存命中", "usage", "cost"] },
+      { id: "logs", icon: "threads", label: ["日志", "Logs"], keywords: ["记录", "诊断", "错误", "diagnostics", "errors"] },
+      { id: "about", icon: "ate-brand", label: ["关于 SERANS-ATE", "About SERANS-ATE"], keywords: ["版本", "许可证", "开源", "源码", "version", "license", "source"], state: "version" },
+    ] },
+  ];
+
+  const detailTitle = {
+    models: ["模型", "Models"], personalization: ["个性化", "Personalization"],
+    webSearch: ["联网搜索", "Web search"], magicContext: ["Magic Context", "Magic Context"],
+    plugins: ["插件", "Plugins"], notifications: ["通知", "Notifications"], performance: ["性能", "Performance"],
+    background: ["后台运行", "Background activity"], systemPermissions: ["系统权限", "System permissions"],
+    about: ["关于 SERANS-ATE", "About SERANS-ATE"], island: ["灵动岛", "Island shortcut"],
+  };
+
+  const detailRows = {
+    models: [
+      { id: "modelPicker", icon: "scan", label: ["选择模型", "Choose model"], note: ["读取当前 API 服务商提供的模型列表", "List models from the configured provider"], state: "model" },
+      { id: "apiConfig", icon: "key", label: ["API 服务与密钥", "API provider and key"], note: ["配置服务地址、密钥和手动模型 ID", "Configure the endpoint, key and a manual model ID"] },
+    ],
+    magicContext: [
+      { id: "magicContext", icon: "threads", label: ["使用对话上下文", "Use conversation context"], note: ["发送问题时使用本次对话的近期内容", "Include recent turns from this conversation in model requests"], toggle: true, state: "magicContext" },
+    ],
+    webSearch: [
+      { id: "webSearch", icon: "search", label: ["启用联网搜索", "Enable web search"], note: ["在浏览器中打开搜索结果", "Open search results in the browser"], toggle: true, state: "webSearch" },
+    ],
+    plugins: [
+      { id: "deepSeekSearch", icon: "search", label: ["DeepSeek 搜索工具", "DeepSeek search tool"], note: ["在联网搜索中提供 API 结果入口", "Offer API results in Web search"], toggle: true, state: "deepSeekSearch" },
+      { id: "usage", icon: "mark", label: ["Token 用量", "Token usage"], note: ["按时段和模型查看本机记录", "Review local usage by model and period"] },
+      { id: "analysis", icon: "scan", label: ["屏幕、音频与字幕", "Screen, audio and captions"], note: ["管理内置的分析工具", "Manage the built-in analysis tools"], page: "analysis" },
+    ],
+    notifications: [
+      { id: "notificationSettings", icon: "mark", label: ["Android 通知设置", "Android notification settings"], note: ["设置 SERANS-ATE 的通知权限与显示方式", "Manage Android notifications for SERANS-ATE"] },
+    ],
+    performance: [
+      { id: "reduceMotion", icon: "mark", label: ["减少界面动效", "Reduce interface motion"], note: ["减弱页面与控件的过渡动画", "Reduce page and control animations"], toggle: true, state: "reduceMotion" },
+    ],
+    background: [
+      { id: "backgroundSettings", icon: "window", label: ["打开电池设置", "Open battery settings"], note: ["检查 Android 对后台运行的限制", "Review Android background activity restrictions"] },
+    ],
+    systemPermissions: [
+      { id: "overlayPermissions", icon: "window", label: ["悬浮窗权限", "Draw over other apps"], note: ["允许隐私小窗叠加显示", "Allow the privacy window to appear over other apps"] },
+      { id: "appPermissions", icon: "shield", label: ["Android 应用权限", "Android app permissions"], note: ["查看系统分配给应用的权限", "Review permissions granted by Android"] },
+      { id: "analysis", icon: "scan", label: ["屏幕共享", "Screen sharing"], note: ["在分析设置中按需请求系统授权", "Request screen-sharing access in analysis settings"], page: "analysis" },
+      { id: "workspace", icon: "threads", label: ["工作区文件访问", "Workspace file access"], note: ["选择可供应用访问的目录", "Choose an accessible folder"] },
+    ],
+    island: [
+      { id: "island", icon: "window", label: ["SERANS-ATE 悬浮胶囊", "SERANS-ATE floating capsule"], note: ["点按胶囊直接展开小窗", "Tap the capsule to expand the floating window"], toggle: true, state: "island" },
+    ],
+  };
+
+  function normalizeQuery(text) {
+    let result = "";
+    for (const character of text) {
+      let code = character.codePointAt(0);
+      if (code === 0x3000) continue;
+      if (code >= 0xff01 && code <= 0xff5e) code -= 0xfee0;
+      const folded = String.fromCodePoint(code);
+      if (folded.trim()) result += folded.toLowerCase();
+    }
+    return result;
+  }
+
+  function searchScore(query, entry) {
+    let score = 0;
+    for (const title of entry.titles) {
+      if (title === query) score = Math.max(score, 100);
+      else if (title.startsWith(query)) score = Math.max(score, 80);
+      else if (title.includes(query)) score = Math.max(score, 60);
+    }
+    for (const word of entry.keywords) {
+      if (word === query) score = Math.max(score, 50);
+      else if (word.includes(query)) score = Math.max(score, 40);
+    }
+    if (entry.path.some(path => path.includes(query))) score = Math.max(score, 20);
+    return score;
+  }
+
+  const searchIndex = groups.flatMap(group => group.entries.map(entry => ({
+    entry, path: group.label.map(normalizeQuery),
+    titles: entry.label.map(normalizeQuery), keywords: entry.keywords.map(normalizeQuery),
+  })));
+
+  function node(tag, className, content) {
+    const result = document.createElement(tag);
+    if (className) result.className = className;
+    if (content != null) result.textContent = content;
+    return result;
+  }
+
+  function icon(name, className) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS(svg.namespaceURI, "use");
+    svg.setAttribute("aria-hidden", "true");
+    if (className) svg.setAttribute("class", className);
+    use.setAttribute("href", `#i-${name}`);
+    svg.append(use);
+    return svg;
+  }
+
+  function english(lang) {
+    return typeof lang === "string" && lang.toLowerCase().startsWith("en");
+  }
+
+  function mount(root, { go, action, displayPanel, aboutPanel }) {
+    let state = {};
+    let detail = "";
+    const rows = [];
+    const t = words => words[english(state.lang) ? 1 : 0];
+    const searchLabel = ["搜索设置", "Search settings"];
+    const searchWrap = node("label", "hub-search");
+    const search = node("input");
+    search.type = "search";
+    search.autocomplete = "off";
+    searchWrap.append(icon("search"), search);
+    const contents = node("div", "hub-groups");
+    const resultCount = node("p", "hub-search-status");
+    resultCount.setAttribute("role", "status");
+
+    const sheet = node("dialog", "hub-sheet");
+    const sheetHead = node("header", "hub-sheet-head");
+    const sheetTitle = node("h2");
+    sheetTitle.id = `${root.id || "settingsHub"}Title`;
+    sheet.setAttribute("aria-labelledby", sheetTitle.id);
+    const dismiss = node("button", "hub-dismiss");
+    dismiss.type = "button";
+    dismiss.autofocus = true;
+    dismiss.append(icon("close"));
+    const body = node("div", "hub-sheet-body");
+    const fixedPanels = node("div", "hub-fixed-panels");
+    fixedPanels.hidden = true;
+    if (displayPanel) fixedPanels.append(displayPanel);
+    if (aboutPanel) fixedPanels.append(aboutPanel);
+    sheetHead.append(sheetTitle, dismiss);
+    sheet.append(sheetHead, body);
+    root.classList.add("settings-hub");
+    root.append(searchWrap, resultCount, contents, fixedPanels, sheet);
+
+    function stateText(key) {
+      const stored = state[key];
+      const value = key === "model" && typeof stored === "object" ? stored?.model : stored;
+      if (typeof value === "boolean") return value ? t(["已开启", "On"]) : t(["已关闭", "Off"]);
+      if (typeof value !== "string") return "";
+      const access = {
+        none: ["不可查看", "Web only"], web: ["不可查看", "Web only"],
+        workspace: ["工作区内查看", "Workspace read"], full: ["完全权限", "Full access"],
+        auto: ["自动审查", "Automatic review"], review: ["自动审查", "Automatic review"],
+      };
+      return key === "access" && access[value] ? t(access[value]) : value;
+    }
+
+    function closeDetail() {
+      if (!sheet.open) return false;
+      sheet.close();
+      return true;
+    }
+
+    function row(entry, tone, handler) {
+      const control = node("button", "hub-row");
+      control.type = "button";
+      control.dataset.settingEntry = entry.id;
+      const pictogram = node("span", `hub-icon hub-tone-${tone}`);
+      pictogram.append(icon(entry.icon));
+      const copy = node("span", "hub-row-copy");
+      copy.append(node("span", "hub-row-title", t(entry.label)));
+      if (entry.note) copy.append(node("small", "hub-row-note", t(entry.note)));
+      const value = node("span", "hub-row-value");
+      value.classList.toggle("hub-switch", Boolean(entry.toggle));
+      if (entry.toggle) {
+        value.setAttribute("aria-hidden", "true");
+        control.setAttribute("role", "switch");
+      }
+      control.append(pictogram, copy, value);
+      if (!entry.toggle) control.append(icon("chevron", "hub-chevron"));
+      control.addEventListener("click", () => handler(control));
+      rows.push({ entry, control, value });
+      return control;
+    }
+
+    function refreshValues() {
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        const { entry, control, value } = rows[i];
+        if (!root.contains(control)) {
+          rows.splice(i, 1);
+          continue;
+        }
+        if (entry.toggle) control.setAttribute("aria-checked", String(Boolean(state[entry.state])));
+        else {
+          value.textContent = stateText(entry.state);
+          value.hidden = value.textContent === "";
+        }
+      }
+    }
+
+    function group(entries, tone, heading) {
+      const section = node("section", "hub-group");
+      if (heading) section.append(node("h2", "hub-group-label", heading));
+      const list = node("div", "hub-row-group");
+      for (const entry of entries) list.append(row(entry, tone, () => open(entry)));
+      section.append(list);
+      return section;
+    }
+
+    function perform(entry) {
+      if (entry.toggle) {
+        action(entry.id, !state[entry.state]);
+        return;
+      }
+      closeDetail();
+      if (entry.page) go(entry.page);
+      else action(entry.id);
+    }
+
+    function renderDetail() {
+      sheetTitle.textContent = t(detailTitle[detail]);
+      dismiss.setAttribute("aria-label", t(["关闭", "Close"]));
+      const panel = detail === "personalization" ? displayPanel : detail === "about" ? aboutPanel : null;
+      if (panel) {
+        if (!body.contains(panel)) body.replaceChildren(panel);
+      } else {
+        const list = node("div", "hub-row-group");
+        for (const entry of detailRows[detail] || []) list.append(row(entry, "gold", () => perform(entry)));
+        body.replaceChildren(list);
+      }
+      refreshValues();
+    }
+
+    function open(entry) {
+      if (!detailTitle[entry.id] || (entry.id === "personalization" && !displayPanel) || (entry.id === "about" && !aboutPanel)) {
+        perform(entry);
+        return;
+      }
+      detail = entry.id;
+      renderDetail();
+      sheet.showModal();
+    }
+
+    function renderContents() {
+      const query = normalizeQuery(search.value);
+      contents.replaceChildren();
+      search.placeholder = t(searchLabel);
+      search.setAttribute("aria-label", t(searchLabel));
+      resultCount.hidden = !query;
+      resultCount.textContent = "";
+      if (query) {
+        const hits = searchIndex.map(item => ({ item, score: searchScore(query, item) }))
+          .filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).slice(0, 20);
+        if (hits.length) {
+          resultCount.textContent = t([`${hits.length} 项设置`, `${hits.length} ${hits.length === 1 ? "setting" : "settings"}`]);
+          contents.append(group(hits.map(hit => hit.item.entry), "blue"));
+        } else {
+          resultCount.textContent = t(["没有找到匹配的设置", "No matching settings"]);
+        }
+      } else {
+        for (const section of groups) contents.append(group(section.entries, section.tone, t(section.label)));
+      }
+      refreshValues();
+    }
+
+    search.addEventListener("input", renderContents);
+    search.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        const result = contents.querySelector("button");
+        if (result && normalizeQuery(search.value)) {
+          event.preventDefault();
+          result.focus();
+          result.click();
+        }
+      }
+    });
+    dismiss.addEventListener("click", closeDetail);
+    aboutPanel?.querySelector("#licenseOpen")?.addEventListener("click", closeDetail, { capture: true });
+    sheet.addEventListener("click", event => {
+      if (event.target === sheet) closeDetail();
+    });
+    sheet.addEventListener("close", () => {
+      if (sheet.open) return;
+      if (displayPanel && body.contains(displayPanel)) fixedPanels.append(displayPanel);
+      if (aboutPanel && body.contains(aboutPanel)) fixedPanels.append(aboutPanel);
+      body.replaceChildren();
+      detail = "";
+    });
+    renderContents();
+
+    return {
+      closeDetail,
+      update(next) {
+        const changedLanguage = english(next.lang ?? state.lang) !== english(state.lang);
+        state = { ...state, ...next };
+        if (changedLanguage) {
+          renderContents();
+          if (sheet.open) renderDetail();
+        } else refreshValues();
+      },
+    };
+  }
+
+  // Compact display from the upstream usage plugin. This usage ledger's input
+  // includes cache hits, so reported server totals are used directly.
+  function compact(value) {
+    if (!Number.isFinite(value) || value < 0) return "—";
+    if (value < 1000) return String(Math.round(value));
+    if (value < 1e5) return `${(value / 1e3).toFixed(1).replace(/\.0$/, "")}k`;
+    if (value < 1e6) return `${Math.round(value / 1e3)}k`;
+    return `${(value / 1e6).toFixed(2).replace(/\.?0+$/, "")}M`;
+  }
+
+  const renderedUsage = new WeakMap();
+  function renderUsage(root, report, lang) {
+    if (!root) return;
+    const en = english(lang);
+    const t = (zh, translated) => en ? translated : zh;
+    const signature = JSON.stringify([en, report]);
+    if (signature === renderedUsage.get(root)) return;
+    renderedUsage.set(root, signature);
+    const openPeriods = new Set([...root.querySelectorAll("details[open]")].map(element => element.dataset.period));
+    root.classList.add("hub-usage");
+    root.replaceChildren();
+    if (report?.error) {
+      const error = node("p", "hub-usage-meta", t("暂时无法读取本机用量。", "Local usage is temporarily unavailable."));
+      error.setAttribute("role", "status");
+      root.append(error);
+      return;
+    }
+
+    const formatted = new Intl.NumberFormat(en ? "en" : "zh-CN");
+    const percent = new Intl.NumberFormat(en ? "en" : "zh-CN", { style: "percent", maximumFractionDigits: 1 });
+    const count = n => Number.isFinite(n) && n >= 0 ? formatted.format(n) : "—";
+    function appendMetrics(host, metrics) {
+      for (const [key, value] of metrics) {
+        const pair = node("div", "hub-usage-metric");
+        pair.append(node("dt", "", key), node("dd", "", value));
+        host.append(pair);
+      }
+    }
+    const periods = [
+      ["lifetime", t("累计", "Lifetime")],
+      ["today", t("今日", "Today")],
+      ["week", t("近 7 天", "Last 7 days")],
+    ];
+    for (const [period, label] of periods) {
+      const summary = report?.[period];
+      if (!summary) continue;
+      const card = node("section", `hub-usage-card hub-usage-${period}`);
+      const top = node("div", "hub-usage-top");
+      const amount = node("strong", "hub-usage-total", compact(summary.totalTokens));
+      if (Number.isFinite(summary.totalTokens)) amount.title = count(summary.totalTokens);
+      amount.append(node("small", "", "tokens"));
+      top.append(node("h3", "", label), amount);
+      const list = node("dl", "hub-usage-metrics");
+      const rate = summary.cacheHitRate;
+      appendMetrics(list, [
+        [t("缓存命中率", "Cache hit rate"), Number.isFinite(rate) && rate >= 0 && rate <= 1 ? percent.format(rate) : "—"],
+        [t("调用次数", "Requests"), count(summary.requestCount)],
+        [t("输入合计", "Input tokens"), count(summary.inputTokens)],
+        [t("输出", "Output tokens"), count(summary.outputTokens)],
+      ]);
+      card.append(top, list);
+      if (Array.isArray(summary.byModel) && summary.byModel.length) {
+        const models = node("details", "hub-usage-models");
+        models.dataset.period = period;
+        models.open = openPeriods.has(period);
+        models.append(node("summary", "", t("按模型查看", "By model")));
+        const breakdown = node("ul", "hub-usage-breakdown");
+        for (const model of summary.byModel) {
+          const item = node("li");
+          const name = node("span", "hub-usage-model-name", model.model || t("未知模型", "Unknown model"));
+          if (model.provider) name.append(node("small", "hub-usage-provider", model.provider));
+          const tokens = node("span", "hub-usage-model-value", count(model.totalTokens));
+          const metrics = node("dl", "hub-usage-metrics");
+          const modelRate = model.cacheHitRate;
+          appendMetrics(metrics, [
+            [t("调用", "Requests"), count(model.requestCount)],
+            [t("输入", "Input"), count(model.inputTokens)],
+            [t("输出", "Output"), count(model.outputTokens)],
+            [t("缓存命中", "Cache hits"), Number.isFinite(modelRate) && modelRate >= 0 && modelRate <= 1 ? percent.format(modelRate) : "—"],
+          ]);
+          item.append(name, tokens, metrics);
+          breakdown.append(item);
+        }
+        models.append(breakdown);
+        card.append(models);
+      }
+      root.append(card);
+    }
+    root.append(node("p", "hub-usage-meta", root.children.length
+      ? t("用量来自此设备的服务响应。— 表示服务商未返回该项。", "Usage is reported for this device. A dash means the provider omitted a metric.")
+      : t("成功请求后会显示服务商返回的用量。", "Reported usage appears after a successful request.")));
+    if (report?.legacyUnattributedRequests > 0) {
+      const requests = count(report.legacyUnattributedRequests);
+      root.append(node("p", "hub-usage-meta", t(
+        `累计用量包含 ${requests} 次旧请求。这些请求的时间和模型未保留。`,
+        `Lifetime usage includes ${requests} earlier requests with no retained dates or model names.`,
+      )));
+    }
+  }
+
+  window.SeransSettingsHub = { mount, renderUsage };
+})();

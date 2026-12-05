@@ -1,61 +1,129 @@
-# Serans 桥接契约（JS ↔ 原生）
+# Serans-ATE WebView 桥接契约
 
-> 页面：`assets/web/app-main-design-v11-native.html`；原生：`ProbeActivity.ShellBridge`。
-> 规则：**所有触达 WebView / 悬浮窗的方法必须在主线程执行**（`runOnUiThread`）。JS 接口调用运行在 WebView 的后台线程，直接摸 View 会抛 `Java exception was raised`。
+页面入口是 `assets/web/index.html`，`assets/web/serans.js` 通过 `window.SeransBridge` 调用 `ProbeActivity.ShellBridge`。`WebShell` 加载 APK 内置页面，阻止 WebView 访问网络和跳转到外部页面。联网请求由原生处理，外部网页交给 Android 打开。
 
-## 1. 方法表
+桥接方法从 WebView 后台线程进入。修改 View、悬浮窗或 Activity 的操作在主线程执行。需要网络或长时间 I/O 的操作应从主线程移交给工作线程。返回并不等于已完成的操作会由 `__seransRefreshStats()` 通知页面读取最新状态。
 
-| 方法 | 参数 | 返回 | 说明 |
-|---|---|---|---|
-| `getState()` | — | JSON 字符串 | 页面初始化/刷新时读取 |
-| `setSetting(key, value)` | string, boolean | boolean | 写入 `web_<key>`，同时刷新悬浮窗 |
-| `saveTheme(theme)` | `"day"` / `"night"` | — | 持久化到 `theme` |
-| `setQuality(level)` | `"low"` / `"medium"` / `"high"` | — | 渲染质量 |
-| `setTextZoom(zoom)` | int（80–200） | — | 页面字号 |
-| `openWindow()` | — | — | 打开隐私小窗（悬浮窗 + 防截屏） |
-| `closeWindow()` | — | — | 关闭悬浮窗 |
-| `analyzeScreen()` | — | — | 抓一帧发送给已配置模型；累加 `stat_scanCount` |
-| `toggleSubtitles()` | — | — | 实时字幕开关 |
-| `openPermissionSettings()` | — | — | 跳到系统「显示在其他应用上层」 |
-| `showToast(text)` | string | — | 轻提示 |
-| `goBack()` | — | — | 回到首页 tab |
-| `saveAnalysisConfig(endpoint, apiKey, model)` | string×3 | boolean | 写入 AES 加密的 `analysis_profile`；apiKey 传空字符串表示保留原值 |
-| `getAnalysisConfig()` | — | JSON `{endpoint, model, hasKey}` | 不回传明文密钥 |
-| `setOverlayStyle(colorIndex, opacity)` | int, int | — | 配色索引 + 透明度（30–100），立即重绘 |
-| `getOverlayStyle()` | — | JSON `{color, opacity, roundCorners, edgeHighlight}` | |
-| `setRoundCorners(bool)` / `setEdgeHighlight(bool)` | boolean | — | 圆角/描边开关 |
+## 网页调用原生
 
-## 2. `getState()` 返回结构
+签名中的 `int` 表示 Java 32 位整数，网页端以 Number 传入。返回 JSON 的方法仍然返回字符串，调用方需要解析 JSON。
 
-```json
-{
-  "theme": "day",
-  "windowOpen": false,
-  "status": "模型配置已保存",
-  "textZoom": 100,
-  "stats": { "blockCount": 28, "protectedMs": 8820000, "scanCount": 1, "lastScanAt": 1764000000000 },
-  "quality": "medium",
-  "settings": { "autoStart": true, "riskAlert": true, "hideStatusInfo": true, "lowDisturb": true }
-}
+### 状态与设置
+
+| 签名 | 行为 |
+| --- | --- |
+| `getState(): string` | 返回状态快照。序列化失败时返回 `{}`。字段见下文。 |
+| `setSetting(key: string, value: boolean): boolean` | 接受 `webSearch`、`deepSeekSearch`、`magicContext`、`reduceMotion`、`island`、`roundCorners`、`edgeHighlight`、`lowDisturb`。返回是否接受键名。 |
+| `saveTheme(theme: string): void` | `night` 保存为夜间主题，其余值保存为白天主题。 |
+| `setQuality(quality: string): void` | 保存 `renderQuality` 字符串。保留 `low`、`medium`、`high` 为约定值。 |
+| `setTextZoom(zoom: int): void` | 持久化 WebView 字号比例，限制在 80% 至 200%。 |
+| `openSystemSettings(screen: string): void` | `notifications` 打开应用通知，`background` 打开电池优化，`permissions` 打开应用详情，`overlay` 打开悬浮窗权限，`rootManager` 打开 Magisk，`shizuku` 打开官方 Shizuku。Root 权限由用户在 Root 管理器授予。 |
+| `openPermissionSettings(): void` | 直接打开本应用的 Android「显示在其他应用上层」授权界面。 |
+| `getDiagnostics(): string` | 返回当前 Activity 会话的最多 24 条诊断事件，数组元素为 `{at, event}`。 |
+| `showToast(text: string): void` | 在 Android 中显示短提示。 |
+| `goBack(): void` | 请求网页执行 `__seransShowPage(0)`，即导航到小窗设置页。 |
+
+### 访问权限、小窗与分析
+
+| 签名 | 行为 |
+| --- | --- |
+| `setConversationAccess(access: string): boolean` | 接受 `web`、`workspace`、`full`、`review`。切换权限时清除待用附件、取消分析和审核、停止屏幕共享。 |
+| `resetConversationAccess(): void` | 清除待用附件和审核，将本次对话的访问模式恢复为 `workspace`。 |
+| `openWorkspace(): void` | 通过 Android 文件选择器管理授权目录并打开工作区。受当前对话权限控制。 |
+| `openWindow(): void` | 请求使用当前选择的后端打开严格隐私小窗。通过 `getState()` 查看窗口和后端状态、失败原因。开窗流程无需屏幕共享。 |
+| `openCompatibilityWindow(): void` | 用户明确选择兼容小窗后调用。尚未许可兼容模式时，先走两次原生确认。 |
+| `selectPrivacyBackend(backend: string): void` | 从 `wireless`、`root`、`shizuku` 中选择。窗口打开时，先确认关闭窗口再切换。 |
+| `refreshPrivacyBackends(): void` | 按接口刷新发现和可用状态。 |
+| `startWirelessPairing(): void` | 打开本机无线调试配对引导。配对码由系统通知回复或原生输入框收集，不经过 WebView 桥。 |
+| `closeWindow(): void` | 关闭小窗，结束依附于小窗的媒体分析和字幕。 |
+| `setCompatibilityWindow(enabled: boolean): void` | 调用原生确认流程。允许兼容模式须连续确认两次，关闭兼容模式即时生效。网页随后读取 `getState().compatibilityWindow` 确定选择结果。 |
+| `setOverlayStyle(colorIndex: int, opacity: int): void` | 保存小窗配色索引 0–3、不透明度 25% 至 100%，并重绘。 |
+| `setRoundCorners(value: boolean): void` | 设置小窗圆角。等价于 `setSetting("roundCorners", value)`。 |
+| `setEdgeHighlight(value: boolean): void` | 设置小窗描边。等价于 `setSetting("edgeHighlight", value)`。 |
+| `getOverlayStyle(): string` | 返回 `{color, opacity, roundCorners, edgeHighlight}`，失败时为 `{}`。 |
+| `toggleProjection(): void` | 由分析页的「授权屏幕共享」或「停止屏幕共享」按钮调用。权限弹窗与共享生命周期由 Android 管理。取消结果仅用于分析页。 |
+| `runMediaMode(mode: string, question: string): void` | 支持 `vision`（识图）、`audio`（听音搜索）、`captions`（字幕开关）。识图可附带问题；未共享时提示用户到分析页手动授权。 |
+| `toggleSubtitles(): void` | 请求运行 `captions` 模式。 |
+| `analyzeScreen(): void` | 对当前画面执行一次识图。分析状态和错误通过状态快照返回。 |
+| `analyzeQuestion(question: string): void` | 对当前画面执行一次识图并附带问题。 |
+| `askTextQuestion(question: string): void` | 以空历史上下文执行一次文字问答。 |
+| `askWithContext(question: string, context: string): void` | 开启 Magic Context 后可附带最多 2400 个 UTF-16 代码单元的上下文。已授权的待用文档优先。处于 `web` 权限时以问题调用浏览器搜索。 |
+
+### API、模型目录与搜索
+
+| 签名 | 行为 |
+| --- | --- |
+| `getAnalysisConfig(): string` | 返回 `{endpoint, model, hasKey, imageInput, audioInput, balanceSupported, searchSupported}`。快照只暴露密钥是否存在。 |
+| `saveAnalysisConfig(endpoint: string, apiKey: string, model: string, imageInput: boolean, audioInput: boolean, clearKey: boolean): string` | 成功返回空串，失败返回提示。密钥留空仅在协议、主机及端口相同时复用已存密钥。更换服务时需输入新密钥，或显式选择清除。 |
+| `getModelCatalog(): string` | 返回 `{models, draft, loading, error}`。每项至少有 `id`，服务提供时可附 `name`、`contextWindow`、`maxTokens`、`inputModalities`。 |
+| `refreshModelCatalog(endpoint: string, key: string, draft: boolean, clearKey: boolean): void` | 获取服务商模型列表。常规模式使用保存的配置。草稿模式读取传入的地址和密钥，接口地址完全一致时才可复用已存密钥。 |
+| `selectCatalogModel(selected: string): string` | 通过当前已保存服务的模型目录选择模型 ID，能力信息存在时同步图片、音频开关。成功返回空串，失败返回提示。 |
+| `refreshAccountBalance(): void` | 用户主动触发的 DeepSeek 官方余额查询。结果通过 `getState().accountBalance` 返回。 |
+| `searchWeb(query: string): void` | 将用户输入的查询交给浏览器，受联网搜索开关控制。最多 2000 个 UTF-16 代码单元。 |
+| `searchWithDeepSeek(query: string): void` | 受搜索开关、DeepSeek 搜索工具开关和服务商支持情况控制。查询最多 128 个 Unicode 码点。 |
+| `getSearchState(): string` | 返回 `{results, loading, error}`。每条结果有 `title`、`url`、`snippet`。 |
+| `cancelApiSearch(): void` | 取消尚在进行的搜索并清空结果。 |
+| `openSearchResult(index: int): void` | 将当前结果数组中的链接交给 Android 打开，索引从 0 开始。 |
+
+### 问答历史与 Token
+
+| 签名 | 行为 |
+| --- | --- |
+| `getHistory(query: string, offset: int, limit: int): string` | 按问题、回答、服务商、模型搜索本机历史。返回 `{items, hasMore, revision}` 或 `{error}`。 |
+| `getHistoryFiltered(query: string, offset: int, limit: int, filter: string): string` | 同上，支持 `all`、`images`、`audio`、`text`。 |
+| `getHistoryItem(id: string): string` | 读取一条记录的详细内容。无记录或读取失败时返回 JSON `null`。 |
+| `deleteHistoryItem(id: string): boolean` | 删除单条问答，返回是否删除了记录。已记账的 Token 和调用量保留。 |
+| `getTokenUsage(): string` | 返回累计 `requestCount`、`reportedRequests`、`inputReports`、`outputReports`、`totalReports`、`inputTokens`、`outputTokens`、`totalTokens` 或 `{error}`。 |
+| `getDetailedTokenUsage(): string` | 返回 `{lifetime, today, week, legacyUnattributedRequests}` 或 `{error}`。时间段按设备本地日期计算。每段包括调用数、输入、输出、总 Token、缓存输入、缓存命中率和 `byModel` 明细。 |
+
+历史记录包含 `id`、`createdAt`、`source`、`question`、`preview`、`provider`、`model`、`usage`。详情加 `answer`。来源标识为 `screen`、`window-image`、`window-audio`、`question`。历史库仅保留问答文本、时间、来源、服务模型与用量等记录。
+
+Token 数值来自服务商响应，未返回的指标以 `null` 表示。按模型的累计与分日细分依赖迁移前尚存的记录，以及迁移后单独记账的调用。计数 `legacyUnattributedRequests` 表示包含在累计中、但缺少完整时间或模型归属的旧请求。缓存命中率为 0 到 1 的比值。
+
+## 状态快照
+
+| 字段 | 类型与语义 |
+| --- | --- |
+| `theme`、`textZoom`、`quality`、`versionName` | 页面主题、字号比例、保存的渲染质量设置、当前 APK 版本名。 |
+| `windowOpen`、`overlayAllowed`、`island` | 小窗提交首帧且仍拥有悬浮权限时，`windowOpen` 为 `true`。窗口分离、图层销毁或权限收回后转为 `false`。其余两项分别表示悬浮窗权限和胶囊入口开关。 |
+| `windowProtection`、`compatibilityWindow` | `excluded` 表示已经排除小窗图层，`secure` 为系统兼容保护，`off` 为未开启。兼容权限开关初始为 `false`，两次确认成功后才保存。 |
+| `privacyBackends`、`rootManagerAvailable` | 后端快照 `{selected, statuses, pending, sessionReady, failure}`。三个状态分别来自后端实现。失败是枚举名称，空字符串表示当前无失败。第二个字段表示可直接打开 Magisk。 |
+| `projectionActive`、`subtitleActive`、`captionPreview` | 屏幕共享状态、字幕状态、近期字幕文本。 |
+| `projectionConsentPending`、`projectionStatus`、`projectionError` | 正在等待授权时的布尔标记，独立的屏幕共享结果（空字符串、`pending`、`cancelled`、`failed`、`stopped`）及可选错误详情。 |
+| `status` | 当前操作提示或失败原因。 |
+| `access`、`reviewingAccess`、`workspace` | 本次对话权限模式、自动审核是否进行中、是否已有工作区授权。 |
+| `webSearch`、`deepSeekSearch`、`magicContext`、`reduceMotion` | 网页搜索、DeepSeek 搜索工具、上下文、减少动效开关。 |
+| `notifications`、`background` | 系统通知是否启用、应用是否排除在电池优化限制外。 |
+| `analysisRevision`、`analysisPending`、`analysisFailed`、`analysisIsText`、`analysisResult` | 分析状态。完成或取消后递增版本号，网页用它区分新结果。`analysisIsText` 区分文字问答和媒体分析。 |
+| `historyRevision` | 本机历史或用量版本号。记录写入、删除或计数变更后更新。 |
+| `accountBalance` | `{loading, available, balances, checkedAt, error}`。金额条目为 `{currency, amount}`。 |
+| `stats` | `{blockCount, protectedMs, scanCount, lastScanAt}`。屏幕分析次数包含失败请求，时间戳为毫秒。 |
+| `settings` | `{bootStart, hideIcon, riskAlert, lowDisturb, autoStart, hideStatusInfo, roundCorners, edgeHighlight}`。其中含旧版兼容字段，写入仍以 `setSetting()` 的键名为准。 |
+
+## 原生调用网页
+
+| 回调 | 行为 |
+| --- | --- |
+| `__seransRefreshStats()` | 重新读取桥接状态，按当前页面刷新用量、模型或搜索结果。WebView 回到可见状态时也会主动读取。 |
+| `__seransShowPage(target)` | 接受 `privacy`、`analysis`、`appearance`、`settings`、`account`、`history`、`ask`。也可传对应的从 0 开始的序号，0 指小窗页。 |
+| `__seransGoBack()` | 优先关闭弹层和已打开的抽屉。分析、外观及账号页返回设置，其它非首页页面返回对话首页。对话首页返回 `false`，交由 Android 处理。 |
+| `__seransBack()` | `__seransGoBack()` 的兼容别名。 |
+| `__seransSetStatus(message)` | 更新当前页面提示或清空提示。 |
+| `__seransSetTheme(theme)` | 更新网页主题。`night` 表示夜间，其余值为白天。 |
+
+## 持久化与截图保护
+
+- `appearance` 保存主题、`color`、`opacity`、`widthDp`、`heightDp`、`overlayPositionX`、`overlayPositionY`、`compatibilityWindow`、`note`、`web_*`、`webTextZoom`、`renderQuality`、`conversationAccess` 和旧版统计。窗口位置按可移动范围的比例保存，工作区授权由 Android 保留。
+- 分析配置单独保存在 `analysis_profile`，密钥使用 AES-GCM 与 Android Keystore。问答与用量写入 `analysis-history.db`。
+- 默认使用内置无线调试为当前应用启动严格会话，再用 `SurfaceControl.Transaction#setSkipScreenshot` 排除小窗图层。任何严格后端失败都停止开窗。用户可分别选择其它后端，或明确打开已通过两次确认的 `FLAG_SECURE` 兼容模式。兼容保护可能阻止截屏或在录屏里留下黑块，窗口开启期间识图会提示先关闭兼容小窗。
+- 抓帧后先在本机检查画面。近黑像素超过采样像素的三分之二时，识图返回画面不可用的提示，不提交模型请求。画面本身过暗和系统遮挡都可能触发该提示。
+
+## 契约对账
+
+在应用目录运行以下命令，使用现有 Python 3 标准库即可。
+
+```powershell
+python .\tests\check_bridge_contract.py
 ```
 
-## 3. 持久化键（`appearance` SharedPreferences）
-
-| 键 | 类型 | 说明 |
-|---|---|---|
-| `theme` | int | 0 白天 / 1 夜间 |
-| `color` | int | 配色索引 0–2 |
-| `opacity` | int | 30–100 |
-| `web_*` | boolean | 页面开关，前缀固定 |
-| `webTextZoom` | int | 页面字号 |
-| `renderQuality` | string | low / medium / high |
-| `stat_scanCount` / `stat_lastScan` | int / long | 识图统计 |
-| `stat_blockCount` / `stat_protectedMs` | int / long | 遮挡统计 |
-
-分析配置单独存放在 `analysis_profile.xml`（AES-GCM + AndroidKeyStore，见 `AnalysisProvider`）。
-
-## 4. 已知约束
-
-1. `setSetting` 只接受布尔值；数值型配置走 `setOverlayStyle` / `setTextZoom` 等专用方法。
-2. 悬浮窗绘制参数在 `drawFloatingCard()` 读取，改动后调用 `redrawOverlay()`。
-3. 防截屏依赖 `SurfaceControl.Transaction#setSkipScreenshot`（隐藏 API）。若系统策略回收，悬浮窗会拒绝显示并提示，而不是露出内容。
+脚本对照文档签名、Java `@JavascriptInterface` 方法和网页导出的 `__serans*` 回调，还检查直接写在网页中的桥接调用和原生端引用的网页回调。缺失、冗余、重复或签名漂移会返回非零退出码。新增桥接时同步修改本页和实现。
