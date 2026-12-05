@@ -56,10 +56,18 @@ adb install -r Serans-ATE-0.20.6.apk
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 `
   -AndroidSdk "$env:ANDROID_HOME" -JdkPath "$env:JAVA_HOME" `
-  -Keystore .\probe.jks -VersionCode 29 -VersionName 0.20.6
+  -Keystore ..\your-release.jks -KeystoreAlias serans -StorePass <口令> `
+  -KeyPass <口令> -VersionCode 30 -VersionName 0.20.7
 ```
 
-`probe.jks` 是开发用签名（storepass `android`）。**覆盖升级必须用同一把 keystore**，否则会因签名不一致而必须卸载重装。
+**签名密钥不入库。** 仓库不包含任何私钥，官方包使用独立发布密钥：
+
+```
+CN=Serans-ATE, O=Serans, C=CN
+SHA-256: 8E:3A:BA:82:2C:14:BF:28:F2:78:6A:AE:B6:0A:CE:23:30:71:A5:97:63:BA:68:EE:1E:D3:FC:A4:D7:74:F0:27
+```
+
+自建版本请用自己的 keystore，并注意：**覆盖升级必须使用同一把 keystore**，否则会因签名不一致而必须卸载重装、清空数据。
 
 ## 结构
 

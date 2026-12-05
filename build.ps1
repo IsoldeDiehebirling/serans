@@ -6,6 +6,9 @@ param(
     [string]$JdkPath = $env:JAVA_HOME,
     [string]$PythonPath = 'python',
     [string]$Keystore,
+    [string]$KeystoreAlias = 'captureprobe',
+    [string]$StorePass = 'android',
+    [string]$KeyPass = 'android',
     [ValidateRange(1, 2100000000)][int]$VersionCode,
     [ValidateNotNullOrEmpty()][string]$VersionName
 )
@@ -84,8 +87,8 @@ try {
             -keypass android -alias captureprobe -dname 'CN=Local Capture Probe' -keyalg RSA -validity 365
     }
     $signed = "$stage\serans-ate.apk"
-    Invoke-BuildTool "$buildTools\apksigner.bat" sign --ks $Keystore --ks-key-alias captureprobe `
-        --ks-pass pass:android --out $signed $aligned
+    Invoke-BuildTool "$buildTools\apksigner.bat" sign --ks $Keystore --ks-key-alias $KeystoreAlias `
+        --ks-pass "pass:$StorePass" --key-pass "pass:$KeyPass" --out $signed $aligned
     Invoke-BuildTool "$buildTools\apksigner.bat" verify $signed
     $apk = Join-Path $output 'serans-ate.apk'
     Move-Item -LiteralPath $signed -Destination $apk -Force

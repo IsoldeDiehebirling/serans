@@ -11,3 +11,8 @@ resources.zip
 # system
 .DS_Store
 Thumbs.db
+
+# signing keys must never be committed
+*.jks
+*.keystore
+build/
