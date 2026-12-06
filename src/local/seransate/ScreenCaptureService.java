@@ -77,12 +77,16 @@ public final class ScreenCaptureService extends Service {
 
     private static volatile ScreenCaptureService activeInstance;
     private static volatile String lastError;
+    private static volatile boolean lastReleaseWasIdle;
 
     private HandlerThread workerThread;
     private Handler worker;
+    private ProjectionIdleTimer idleTimer;
     private volatile boolean destroyed;
     private volatile boolean sessionActive;
     private volatile boolean ending;
+    private volatile boolean idleExpired;
+    private int analysisHolds;
     private boolean projectionStopped;
     private MediaProjection projection;
     private MediaProjection.Callback projectionCallback;
@@ -126,6 +130,7 @@ public final class ScreenCaptureService extends Service {
             throw new IllegalArgumentException("Screen capture consent was not granted");
         }
         lastError = null;
+        lastReleaseWasIdle = false;
         Intent intent = new Intent(context, ScreenCaptureService.class).setAction(START)
                 .putExtra(RESULT_CODE, consentResultCode)
                 .putExtra(RESULT_DATA, consentData);
@@ -156,6 +161,40 @@ public final class ScreenCaptureService extends Service {
 
     public static String getLastError() {
         return lastError;
+    }
+
+    static boolean wasIdleRelease() {
+        return lastReleaseWasIdle;
+    }
+
+    static AnalysisHold holdForAnalysis() {
+        ScreenCaptureService service = activeInstance;
+        if (service == null) return null;
+        synchronized (service.audioLock) {
+            if (!service.sessionActive || service.ending) return null;
+            service.analysisHolds++;
+        }
+        service.refreshIdleTimer();
+        return new AnalysisHold(service);
+    }
+
+    static final class AnalysisHold implements AutoCloseable {
+        private ScreenCaptureService owner;
+
+        AnalysisHold(ScreenCaptureService owner) {
+            this.owner = owner;
+        }
+
+        @Override
+        public synchronized void close() {
+            ScreenCaptureService service = owner;
+            if (service == null) return;
+            owner = null;
+            synchronized (service.audioLock) {
+                service.analysisHolds--;
+            }
+            service.refreshIdleTimer();
+        }
     }
 
     public static void addStateListener(Runnable listener) {
@@ -230,6 +269,8 @@ public final class ScreenCaptureService extends Service {
         workerThread = new HandlerThread("ScreenAnalysisCapture");
         workerThread.start();
         worker = new Handler(workerThread.getLooper());
+        idleTimer = new ProjectionIdleTimer(worker::postDelayed, worker::removeCallbacks,
+                this::projectionBusy, this::expireProjectionIfIdle);
     }
 
     @Override
@@ -356,6 +397,7 @@ public final class ScreenCaptureService extends Service {
                 return;
             }
             sessionActive = true;
+            refreshIdleTimer();
             MAIN.post(() -> {
                 if (!destroyed && !ending && sessionActive) {
                     activeInstance = this;
@@ -382,11 +424,38 @@ public final class ScreenCaptureService extends Service {
         });
     }
 
+    private void refreshIdleTimer() {
+        Handler handler = worker;
+        if (handler == null) return;
+        if (Looper.myLooper() != handler.getLooper()) {
+            handler.post(this::refreshIdleTimer);
+            return;
+        }
+        idleTimer.update(sessionActive && !destroyed && !ending);
+    }
+
+    private boolean projectionBusy() {
+        synchronized (audioLock) {
+            return pending != null || audioCapturing || subtitleSession != null || analysisHolds > 0;
+        }
+    }
+
+    private void expireProjectionIfIdle() {
+        synchronized (audioLock) {
+            if (destroyed || ending || !sessionActive || projectionBusy()) return;
+            idleExpired = true;
+            ending = true;
+            sessionActive = false;
+        }
+        endProjection(null);
+    }
+
     private void publishInactive(String error) {
         if (activeInstance == this) {
             activeInstance = null;
             sessionActive = false;
             lastError = error;
+            lastReleaseWasIdle = idleExpired;
             notifyStateChanged();
         } else if (activeInstance == null && error != null) {
             lastError = error;
@@ -436,6 +505,7 @@ public final class ScreenCaptureService extends Service {
             return;
         }
         pending = callback;
+        refreshIdleTimer();
         try {
             attachReader();
         } catch (RuntimeException exception) {
@@ -528,6 +598,7 @@ public final class ScreenCaptureService extends Service {
         pending = null;
         worker.removeCallbacks(captureTimeout);
         closeReader();
+        if (callback != null) refreshIdleTimer();
         return callback;
     }
 
@@ -568,6 +639,7 @@ public final class ScreenCaptureService extends Service {
     }
 
     private void releaseProjection() {
+        if (idleTimer != null) idleTimer.update(false);
         abortAudioCapture();
         // 授权被撤销时字幕流必须自己结束；Service 销毁属于调用方主动收尾，不再回调。
         abortSubtitleCapture(destroyed ? null : AUDIO_STOPPED);
@@ -644,6 +716,7 @@ public final class ScreenCaptureService extends Service {
             postAudioError(callback, busy);
             return;
         }
+        refreshIdleTimer();
         // 一次录制最长 20 秒，占住截帧 worker 会让截屏请求排队超时，所以另起线程。
         Thread thread = new Thread(() -> recordAudio(source, duration), "ScreenAudioCapture");
         try {
@@ -823,6 +896,7 @@ public final class ScreenCaptureService extends Service {
             callback = audioCallback;
             audioCallback = null;
         }
+        refreshIdleTimer();
         if (callback == null) {
             return;
         }
@@ -860,17 +934,18 @@ public final class ScreenCaptureService extends Service {
     }
 
     private Object claimSubtitles(SubtitleCallback callback) {
+        Object token = new Object();
         synchronized (audioLock) {
-            if (destroyed || subtitleSession != null || audioCapturing) {
+            if (destroyed || ending || !sessionActive || subtitleSession != null || audioCapturing) {
                 return null;
             }
-            Object token = new Object();
             subtitleSession = token;
             subtitleCallback = callback;
             subtitleStopped = false;
             subtitleRecord = null;
-            return token;
         }
+        refreshIdleTimer();
+        return token;
     }
 
     private void abandonSubtitles(Object token) {
@@ -883,6 +958,7 @@ public final class ScreenCaptureService extends Service {
             subtitleStopped = false;
             subtitleRecord = null;
         }
+        refreshIdleTimer();
     }
 
     private AudioRecord endSubtitles() {
@@ -1023,6 +1099,7 @@ public final class ScreenCaptureService extends Service {
             }
             subtitleCallback = null;
         }
+        refreshIdleTimer();
         if (callback != null && !destroyed) {
             postSubtitleError(callback, error);
         }

@@ -96,7 +96,7 @@ def main():
             print(f"- {error}", file=sys.stderr)
         return 1
 
-    print(f"Bridge contract matches: {len(native)} native methods and {len(exported)} web callbacks.")
+    print(f"Bridge contract matches: {len(native)} native methods and {len(exported)} web callbacks; 0 missing.")
     return 0
 
 

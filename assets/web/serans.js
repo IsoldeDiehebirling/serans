@@ -287,7 +287,8 @@
 
   function renderAsk() {
     if (mediaRun && state.analysisIsText === false && state.analysisRevision !== mediaRun.revision) {
-      ask = { ...mediaRun, answer: state.analysisResult, failed: Boolean(state.analysisFailed) };
+      ask = { ...mediaRun, answer: state.analysisResult, failed: Boolean(state.analysisFailed),
+        completedRevision: state.analysisRevision };
       mediaRun = null;
     }
     if (mediaRun && /已取消本次访问|模型拒绝了本次访问/.test(state.status || "")) mediaRun = null;
@@ -295,34 +296,48 @@
       ask.pending = false;
       ask.failed = Boolean(state.analysisFailed);
       ask.answer = state.analysisResult;
+      ask.completedRevision = state.analysisRevision;
       if (!ask.failed && !ask.media && ask.answer) {
         priorTextTurn = { question: ask.question, answer: ask.answer };
       }
       clearTimeout(askTimer);
     }
+    const live = state.analysisPending && state.analysisPartial;
+    const mediaStreaming = live && state.analysisIsText === false && mediaRun && mediaRun.revision === state.analysisRevision;
+    const textStreaming = live && state.analysisIsText === true && ask?.pending
+      && ask.revision === state.analysisRevision;
+    const visibleAsk = mediaStreaming ? mediaRun : ask;
+    const visibleAnswer = mediaStreaming || textStreaming ? state.analysisResult : ask?.answer;
     const captions = mode === "subtitle" && (state.subtitleActive || state.captionPreview);
-    if ($("homeStarter")) $("homeStarter").hidden = Boolean(ask || captions);
+    if ($("homeStarter")) $("homeStarter").hidden = Boolean(visibleAsk || captions);
     if ($("homeCaptions")) {
       $("homeCaptions").hidden = !captions;
       text("homeCaptionText", captions ? state.captionPreview || t("正在等待可识别的声音…", "Waiting for audio…") : "");
     }
-    $("askQuestionBlock").hidden = !ask;
-    text("askQuestionText", ask?.question || "");
-    $("askAnswerBlock").hidden = !ask?.answer || Boolean(ask.failed);
-    text("askAnswerText", ask?.answer || "");
+    $("askQuestionBlock").hidden = !visibleAsk;
+    text("askQuestionText", visibleAsk?.question || "");
+    $("askAnswerBlock").hidden = !visibleAnswer || Boolean(visibleAsk?.failed);
+    const liveAnswer = Boolean(mediaStreaming || textStreaming);
+    if (liveAnswer) $("askAnswerBlock").setAttribute("aria-busy", "true");
+    text("askAnswerText", visibleAnswer || "");
+    if (!liveAnswer) $("askAnswerBlock").setAttribute("aria-busy", "false");
     if ($("mediaSearch")) {
-      $("mediaSearch").hidden = !(ask?.media === "audio" && ask.answer && !ask.failed && state.webSearch !== false);
+      $("mediaSearch").hidden = mediaStreaming ||
+        !(ask?.media === "audio" && ask.answer && !ask.failed && state.webSearch !== false);
     }
     const webOnly = access === "none";
     const busy = Boolean(ask?.pending || state.analysisPending || state.reviewingAccess || accessChanging);
     $("askInput").disabled = busy || (!webOnly && mode === "subtitle");
     $("askSend").disabled = busy || (!webOnly && state.subtitleActive && mode !== "subtitle");
     const mediaStatus = mode !== "text" && !webOnly ? state.status : "";
-    const message = ask?.pending ? t("正在生成回答…", "Waiting for a reply…") : ask?.failed ? ask.answer :
+    const message = live && (mediaStreaming || textStreaming) ? t("正在接收回答…", "Receiving the reply…") :
+      ask?.pending ? t("正在生成回答…", "Waiting for a reply…") : ask?.failed ? ask.answer :
       state.subtitleActive ? (state.windowOpen ? t("实时字幕正在小窗显示。", "Live captions appear in the floating window.") :
         t("实时字幕正在此页显示。", "Live captions appear on this page.")) :
       state.analysisPending ? t("请等待当前分析完成。", "Wait for the current analysis to finish.") : mediaStatus;
     showMessage("askStatus", message);
+    $("askRetry").hidden = busy || webOnly || !ask?.failed || !state.analysisRetryable
+      || ask.completedRevision !== state.analysisRevision;
     if ($("homeModeLabel")) text("homeModeLabel", t(...modeTitles[mode]));
     if ($("homeAccessLabel")) text("homeAccessLabel", t(...accessTitles[access]));
     if ($("homeRunMode")) {
@@ -457,6 +472,7 @@
       cancelled: t("本次屏幕共享请求已取消。需要时可再次授权。", "Screen sharing was canceled. You can request it again when needed."),
       failed: state.projectionError || t("未能启动屏幕共享。请重新授权。", "Screen sharing could not start. Try allowing access again."),
       stopped: t("已停止屏幕共享。", "Screen sharing stopped."),
+      idle_released: t("屏幕共享已在空闲 30 秒后停止。需要时可重新授权。", "Screen sharing stopped after 30 seconds of inactivity. You can allow it again when needed."),
     };
     const projectionNotice = authorized ? "" : projectionMessages[permissionPending ? "pending" : state.projectionStatus];
     showMessage("projectionNotice", projectionNotice);
@@ -473,12 +489,15 @@
     showMessage("statusText", state.subtitleActive ? captionsHint : secureWindow ? hint : state.status || hint);
 
     const result = state.analysisIsText ? "" : state.analysisResult || "";
-    $("resultCard").hidden = !result || pending;
+    const partial = pending && state.analysisPartial;
+    $("resultCard").hidden = !result || (pending && !partial);
+    $("analysisRetry").hidden = !authorized || pending || !result || !state.analysisRetryable;
     if (!result) return;
     const failed = Boolean(state.analysisFailed);
-    $("resultCard").dataset.state = failed ? "error" : "active";
+    $("resultCard").dataset.state = failed ? "error" : partial ? "pending" : "active";
     text("resultTitle", failed ? t("分析遇到问题", "Analysis problem") : t("分析结果", "Analysis result"));
-    chip("resultState", failed ? t("未完成", "Incomplete") : t("已完成", "Complete"), failed ? "error" : "active");
+    chip("resultState", failed ? t("未完成", "Incomplete") : partial ? t("生成中", "Receiving") :
+      t("已完成", "Complete"), failed ? "error" : partial ? "pending" : "active");
     text("resultText", result);
     const timestamp = Number(state.stats.lastScanAt);
     text("lastScan", timestamp > 0 ? new Date(timestamp).toLocaleString(language) : "—");
@@ -499,6 +518,9 @@
     renderModels();
     renderWebSearch();
     renderSettingsHub();
+    $("crashNotice").hidden = !state.crashPending;
+    if ($("logsSheet").open) renderDiagnostics();
+    if ($("appUpdateSheet").open) renderAppUpdate();
   }
 
   function refresh() {
@@ -743,8 +765,50 @@
       (entries && !entries.length ? t("没有找到匹配结果。", "No results found.") : ""));
   }
 
-  function showLogs() {
-    const items = read("getDiagnostics");
+  function renderDiagnostics() {
+    const report = read("getDiagnosticReport");
+    const overlay = report.overlay || {};
+    const modes = {
+      excluded: t("严格保护", "Strict protection"),
+      secure: t("兼容保护", "Compatibility protection"),
+      off: t("未开启", "Off"),
+    };
+    const hiddenApi = {
+      not_checked: t("尚未检查", "Not checked"),
+      surface_unavailable: t("图层不可用", "Surface unavailable"),
+      blocked: t("已被拦截", "Blocked"),
+      available: t("可用", "Available"),
+      transaction_failed: t("图层事务失败", "Surface transaction failed"),
+    };
+    const rows = [
+      [t("保护模式", "Protection mode"), modes[overlay.mode]],
+      [t("悬浮权限", "Overlay permission"), typeof overlay.overlayAllowed === "boolean"
+        ? (overlay.overlayAllowed ? t("已允许", "Allowed") : t("未允许", "Denied")) : null],
+      [t("隐藏 API", "Hidden API"), hiddenApi[overlay.hiddenApi]],
+      [t("最近失败", "Last failure"), overlay.recentFailure],
+      [t("最近崩溃", "Last crash"), report.crash?.at
+        ? new Date(report.crash.at).toLocaleString(language) + " · " + report.crash.kind : null],
+    ];
+    const summary = $("diagnosticSummary");
+    summary.replaceChildren();
+    for (const [label, value] of rows) {
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = label;
+      detail.textContent = value || "—";
+      summary.append(term, detail);
+    }
+    const exportStatus = state.diagnosticExportStatus;
+    const statusText = {
+      saved: t("诊断文件已保存。", "Diagnostics saved."),
+      failed: t("诊断文件保存失败，可以重试。", "Could not save diagnostics. Please try again."),
+      cancelled: t("已取消导出。", "Export cancelled."),
+      writing: t("正在保存诊断文件…", "Saving diagnostics…"),
+    }[exportStatus];
+    $("exportDiagnostics").disabled = !bridge || exportStatus === "writing" || exportStatus === "choosing";
+    $("diagnosticExportStatus").hidden = !statusText;
+    text("diagnosticExportStatus", statusText || "");
+    const items = report.events;
     const list = $("logList");
     list.replaceChildren();
     if (!Array.isArray(items) || !items.length) {
@@ -758,12 +822,70 @@
         list.append(item);
       });
     }
-    $("logsSheet").showModal();
+  }
+
+  function showLogs() {
+    renderDiagnostics();
+    if (!$("logsSheet").open) $("logsSheet").showModal();
+  }
+
+  function renderAppUpdate() {
+    const update = read("getAppUpdate");
+    const status = update.status || "idle";
+    const messages = {
+      idle: ["检查 GitHub 发布版本，或选择手机中已有的更新包。", "Check GitHub Releases or choose an APK on this phone."],
+      checking: ["正在检查更新…", "Checking for updates…"],
+      current: ["没有比当前版本更新的已发布版本。", "No newer release is available."],
+      available: ["发现新版本。下载完成后可以在这里安装。", "A new release is available. You can install it here after downloading."],
+      downloading: ["正在下载更新包…", "Downloading the update…"],
+      selecting: ["请在系统文件选择器中选择更新包。", "Choose the update package in the system file picker."],
+      verifying: ["正在验证更新包…", "Verifying the package…"],
+      ready: ["更新包已通过验证。打开系统安装器后，点击「更新」确认。", "Package verified. Confirm the update in the Android installer."],
+      permission_required: ["请允许 SERANS-ATE 安装应用，返回这里继续。", "Allow SERANS-ATE to install apps, then return here to continue."],
+      installing: ["请在 Android 安装器中确认更新。", "Confirm the update in the Android installer."],
+      cancelled: ["已取消。", "Cancelled."],
+      network_error: ["暂时无法访问 GitHub。请稍后重试，或选择本地 APK。", "Could not reach GitHub. Try again or choose a local APK."],
+      no_asset: ["这个发布版本还没有可安装的 APK。", "This release has no installable APK yet."],
+      reading_error: ["无法读取所选文件，请重新选择。", "Could not read the selected file. Choose it again."],
+      invalid_apk: ["更新包未通过验证。请选择包名和签名匹配、版本更新的 SERANS-ATE 安装包。", "Verification failed. Choose a newer SERANS-ATE APK with the same package name and signing certificate."],
+      installer_error: ["无法完成系统安装，可以重试。", "Android could not complete the installation. You can retry."],
+    };
+    const busy = ["checking", "downloading", "selecting", "verifying", "installing"].includes(status);
+    const canDownload = status === "available";
+    const action = $("appUpdateNext");
+    const candidate = String(update.version || "");
+    text("appUpdateInstalled", update.installedVersion || state.versionName || "—");
+    text("appUpdateCandidate", candidate);
+    $("appUpdateCandidateLabel").hidden = !candidate;
+    $("appUpdateCandidate").hidden = !candidate;
+    text("appUpdateStatus", t(...(messages[status] || messages.idle)));
+    $("appUpdateStatus").dataset.state = ["network_error", "no_asset", "reading_error", "invalid_apk", "installer_error"].includes(status) ? "error" : status;
+    action.hidden = !canDownload && !update.canInstall;
+    action.disabled = busy;
+    action.dataset.method = canDownload ? "downloadAppUpdate" : "installAppUpdate";
+    text("appUpdateNext", canDownload ? t("下载更新", "Download update")
+      : status === "permission_required" ? t("允许安装应用", "Allow app installation") : t("安装更新", "Install update"));
+    $("appUpdateCheck").disabled = busy;
+    $("appUpdateLocal").disabled = busy;
+  }
+
+  function showAppUpdate() {
+    renderAppUpdate();
+    if (!$("appUpdateSheet").open) $("appUpdateSheet").showModal();
   }
 
   function renderSettingsHub() {
-    const version = typeof state.versionName === "string" && state.versionName ? state.versionName : "0.20.7";
+    const version = typeof state.versionName === "string" && state.versionName ? state.versionName : "0.20.12";
     if ($("aboutVersion")) text("aboutVersion", version);
+    text("aboutFingerprint", state.signingFingerprintSha256 || "—");
+    const manufacturer = {
+      xiaomi: t("小米、Redmi、POCO", "Xiaomi, Redmi, POCO"),
+      huawei: t("华为、荣耀", "Huawei, Honor"),
+      samsung: "Samsung",
+      vivo: "vivo, iQOO",
+      oppo: "OPPO, OnePlus, realme",
+    }[state.oemBackgroundFamily];
+    const manual = t("需手动核对", "Check manually");
     settingsHub?.update({
       lang: language, model, access: t(...accessTitles[access]),
       webSearch: state.webSearch !== false, magicContext: state.magicContext,
@@ -772,6 +894,12 @@
       privacyBackendName: t(...privacyBackendNames[currentPrivacyBackend()]),
       island: state.island, reduceMotion: state.reduceMotion, notifications: state.notifications,
       background: state.background, workspace: state.workspace, version,
+      overlayAllowed: state.overlayAllowed,
+      batteryStatus: typeof state.background === "boolean"
+        ? (state.background ? t("已排除优化", "Exempt") : t("系统优化中", "Optimized")) : "",
+      screenSharingStatus: typeof state.projectionActive === "boolean"
+        ? (state.projectionActive ? t("共享中", "Sharing") : t("尚未共享", "Not sharing")) : "",
+      oemSettingsStatus: manufacturer ? manual + " · " + manufacturer : manual,
     });
     const dash = $("usageDashboard");
     if (page === "account" && dash) {
@@ -790,6 +918,7 @@
       case "modelPicker": openModelPicker(); break;
       case "usage": showUsage(); break;
       case "logs": showLogs(); break;
+      case "appUpdate": showAppUpdate(); break;
       case "workspace": if (nativeAction()) call("openWorkspace"); break;
       case "compatibilityWindow":
         if (nativeAction()) call("setCompatibilityWindow", Boolean(value));
@@ -805,7 +934,8 @@
         break;
       default: {
         const screens = { notificationSettings: "notifications", backgroundSettings: "background",
-          appPermissions: "permissions", overlayPermissions: "overlay" };
+          appPermissions: "permissions", overlayPermissions: "overlay",
+          oemStartup: "oemStartup", oemBackground: "oemBackground" };
         if (screens[name] && nativeAction()) call("openSystemSettings", screens[name]);
       }
     }
@@ -1013,6 +1143,9 @@
     if (question) call("analyzeQuestion", question);
     else call("analyzeScreen");
   });
+  $("analysisRetry").addEventListener("click", () => {
+    if (!$("analysisRetry").hidden && nativeAction()) call("retryAnalysis");
+  });
   function trackAsk(question) {
     mediaRun = null;
     ask = { question, revision: state.analysisRevision, pending: true };
@@ -1029,6 +1162,19 @@
       }
     }, 2500);
   }
+
+  $("askRetry").addEventListener("click", () => {
+    if ($("askRetry").hidden || !nativeAction()) return;
+    const previous = ask;
+    if (previous.media) {
+      mediaRun = { question: previous.question, media: previous.media, revision: state.analysisRevision };
+      ask = null;
+      renderAsk();
+    } else {
+      trackAsk(previous.question);
+    }
+    call("retryAnalysis");
+  });
 
   function startMedia() {
     if (!nativeAction() || ask?.pending || state.analysisPending || state.reviewingAccess || accessChanging) return;
@@ -1218,6 +1364,37 @@
   $("zoomSlider").addEventListener("input", event => setZoom(event.target.value));
   $("zoomReset").addEventListener("click", () => setZoom(100));
   $("licenseOpen").addEventListener("click", () => $("licenseSheet").showModal());
+  if (window.SeransResponsibleUse) {
+    $("responsibleUseOpen").hidden = false;
+    $("responsibleUseOpen").addEventListener("click", () => {
+      const content = window.SeransResponsibleUse[language];
+      const elements = content.split(/\r?\n\s*\r?\n/).map(block => {
+        const heading = block.startsWith("### ");
+        const element = document.createElement(heading ? "h3" : "p");
+        element.textContent = heading ? block.slice(4) : block;
+        return element;
+      });
+      $("responsibleUseBody").replaceChildren(...elements);
+      $("responsibleUseSheet").showModal();
+    });
+  }
+  $("crashNoticeOpen").addEventListener("click", () => {
+    showLogs();
+    call("dismissCrashNotice");
+  });
+  $("crashNoticeDismiss").addEventListener("click", () => call("dismissCrashNotice"));
+  $("exportDiagnostics").addEventListener("click", () => call("exportDiagnosticReport"));
+  $("appUpdateCheck").addEventListener("click", () => {
+    if (nativeAction()) call("checkAppUpdate");
+  });
+  $("appUpdateLocal").addEventListener("click", () => {
+    if (nativeAction()) call("chooseAppUpdateFile");
+  });
+  $("appUpdateNext").addEventListener("click", event => {
+    if (!nativeAction()) return;
+    if (event.currentTarget.dataset.method === "downloadAppUpdate") call("downloadAppUpdate");
+    else call("installAppUpdate");
+  });
   $("appearanceToggle").addEventListener("click", event => {
     const preview = event.currentTarget;
     const nextForm = { ball: "pill", pill: "card", card: "ball" }[preview.dataset.form];

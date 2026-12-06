@@ -36,6 +36,20 @@ body[data-theme="night"] {
   font: inherit;
 }
 
+.crash-notice:not([hidden]) {
+  margin: 12px 0;
+}
+.diagnostic-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
+  gap: 8px 14px;
+  font-size: .875rem;
+}
+.diagnostic-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .local-log-list {
   display: grid;
   gap: 10px;

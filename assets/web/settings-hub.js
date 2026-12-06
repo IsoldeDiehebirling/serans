@@ -56,7 +56,8 @@
       { id: "appearance", icon: "palette", label: ["外观", "Appearance"], keywords: ["小窗外观", "配色", "透明度", "边框", "theme", "color"], page: "appearance" },
       { id: "usage", icon: "mark", label: ["Token 用量", "Token usage"], keywords: ["统计", "代币", "费用", "用量", "缓存命中", "usage", "cost"] },
       { id: "logs", icon: "threads", label: ["日志", "Logs"], keywords: ["记录", "诊断", "错误", "diagnostics", "errors"] },
-      { id: "about", icon: "ate-brand", label: ["关于 SERANS-ATE", "About SERANS-ATE"], keywords: ["版本", "许可证", "开源", "源码", "version", "license", "source"], state: "version" },
+      { id: "appUpdate", icon: "arrow", label: ["应用更新", "App updates"], keywords: ["版本", "检查更新", "安装", "下载", "APK", "version", "install", "download"], state: "version" },
+      { id: "about", icon: "ate-brand", label: ["关于 SERANS-ATE", "About SERANS-ATE"], keywords: ["版本", "许可证", "开源", "源码", "使用边界", "version", "license", "source", "responsible use"], state: "version" },
     ] },
   ];
 
@@ -94,9 +95,13 @@
       { id: "backgroundSettings", icon: "window", label: ["打开电池设置", "Open battery settings"], note: ["检查 Android 对后台运行的限制", "Review Android background activity restrictions"] },
     ],
     systemPermissions: [
-      { id: "overlayPermissions", icon: "window", label: ["悬浮窗权限", "Draw over other apps"], note: ["允许隐私小窗叠加显示", "Allow the privacy window to appear over other apps"] },
+      { id: "overlayPermissions", icon: "window", label: ["悬浮窗权限", "Draw over other apps"], note: ["允许隐私小窗叠加显示", "Allow the privacy window to appear over other apps"], state: "overlayAllowed" },
+      { id: "notificationSettings", icon: "mark", label: ["系统通知", "System notifications"], note: ["允许在后台显示运行状态和快捷入口", "Allow notifications for running state and shortcuts"], state: "notifications" },
+      { id: "backgroundSettings", icon: "window", label: ["电池优化", "Battery optimization"], note: ["核对系统是否限制应用后台运行", "Review Android battery restrictions"], state: "batteryStatus" },
+      { id: "oemStartup", icon: "window", label: ["自启动", "Auto-start"], note: ["在厂商的系统设置中核对", "Review in your device manufacturer's settings"], state: "oemSettingsStatus" },
+      { id: "oemBackground", icon: "window", label: ["后台弹出", "Background pop-ups"], note: ["在厂商的应用权限设置中核对", "Review in your device manufacturer's app settings"], state: "oemSettingsStatus" },
+      { id: "analysis", icon: "scan", label: ["屏幕共享", "Screen sharing"], note: ["需要识图、听音或字幕时，在分析设置中授权", "Grant access for screen, audio or captions in Analysis settings"], page: "analysis", state: "screenSharingStatus" },
       { id: "appPermissions", icon: "shield", label: ["Android 应用权限", "Android app permissions"], note: ["查看系统分配给应用的权限", "Review permissions granted by Android"] },
-      { id: "analysis", icon: "scan", label: ["屏幕共享", "Screen sharing"], note: ["在分析设置中按需请求系统授权", "Request screen-sharing access in analysis settings"], page: "analysis" },
       { id: "workspace", icon: "threads", label: ["工作区文件访问", "Workspace file access"], note: ["选择可供应用访问的目录", "Choose an accessible folder"] },
     ],
     island: [
@@ -324,7 +329,9 @@
       }
     });
     dismiss.addEventListener("click", closeDetail);
-    aboutPanel?.querySelector("#licenseOpen")?.addEventListener("click", closeDetail, { capture: true });
+    aboutPanel?.querySelectorAll("#licenseOpen, #responsibleUseOpen").forEach(button => {
+      button.addEventListener("click", closeDetail, { capture: true });
+    });
     sheet.addEventListener("click", event => {
       if (event.target === sheet) closeDetail();
     });

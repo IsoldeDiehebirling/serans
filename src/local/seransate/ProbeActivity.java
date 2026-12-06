@@ -1,9 +1,13 @@
 package local.seransate;
 
+import local.seransate.FloatingCard.OverlayForm;
+import static local.seransate.FloatingCard.CAPTURE_SECURE;
+import static local.seransate.FloatingCard.CAPTURE_SKIPPED;
+import static local.seransate.FloatingCard.CAPTURE_NONE;
+
+
+
 import android.Manifest;
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.AppOpsManager;
@@ -13,10 +17,8 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
-import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -30,33 +32,19 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.app.NotificationManager;
 import android.provider.Settings;
-import android.text.InputFilter;
 import android.text.InputType;
-import android.text.Layout;
-import android.text.StaticLayout;
-import android.text.TextPaint;
-import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.MotionEvent;
-import android.view.SurfaceControl;
-import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityNodeProvider;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
-import android.view.WindowMetrics;
-import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -93,88 +81,32 @@ public final class ProbeActivity extends Activity {
     private static final int ACCENT_INK = 0xff20261a;
     private static final int MINT = 0xff365b3f;
     private static final int WARN = 0xff8a3e25;
-    private static final int WINDOW_INK = 0xfff2efe4;
-    private static final int WINDOW_MUTED = 0xffafb5ab;
     private static final int WINDOW_WARN = 0xffffb4a0;
     private static final int ANALYSIS_MAX_CHARS = 6000;
-    private static final int CARD_WIDTH = 240;
-    private static final int CARD_PAD = 14;
-    private static final int CARD_RADIUS = 20;
-    private static final int HEAD_H = 42;
-    private static final int BODY_H = 52;
-    private static final int FOOT_H = 30;
-    private static final int CARD_HEIGHT = HEAD_H + BODY_H + FOOT_H;
-    private static final int TOUCH_DP = 48;
-    private static final float TITLE_SP = 13f;
-    private static final float BODY_SP = 11.5f;
-    private static final float CHIP_SP = 11f;
-    private static final float PILL_SP = 13f;
-    private static final int COLOR_SURFACE = 0xEB181412;
-    private static final int COLOR_STROKE = 0x17FFFFFF;
-    private static final int BALL_DIAMETER = 40;
-    private static final int PILL_WIDTH = 96;
-    private static final int PILL_HEIGHT = 40;
-    private static final int FORM_MS = 260;
-    private static final int CONTENT_FADE_MS = 120;
-    private static final int PROTECTED_COLOR = 0xff58c08a;
-    private static final int ANALYZING_COLOR = 0xffe8a46b;
-    private static final int FAILED_COLOR = 0xffe06b6b;
-    private static final int MIN_WIDTH = 144;
-    private static final int MIN_HEIGHT = 2 * TOUCH_DP;
+    private static final long ANALYSIS_STREAM_REFRESH_MS = 75;
     private static final int MIN_OPACITY = 25;
     private static final int SUBTITLE_CHUNK_SECONDS = 3;
     private static final int SUBTITLE_MAX_CHARS = 8000;
     private static final int AUDIO_PERMISSION_REQUEST = 32;
     private static final int AUDIO_SECONDS = 12;
-    private static final int CAPTURE_NONE = 0;
-    private static final int CAPTURE_SKIPPED = 1;
-    private static final int CAPTURE_SECURE = 2;
-    private static final String OVERLAY_POSITION_X = "overlayPositionX";
-    private static final String OVERLAY_POSITION_Y = "overlayPositionY";
     private static final String COMPATIBILITY_WINDOW = "compatibilityWindow";
     private static final int SCREEN_CONSENT = 31;
     private static final String MAGISK_PACKAGE = "com.topjohnwu.magisk";
     private static final String SHIZUKU_MANAGER = "moe.shizuku.privileged.api";
     private static final int WORKSPACE_CONSENT = 33;
+    private static final int DIAGNOSTIC_EXPORT = 34;
     private static final String DEFAULT_ACCESS = "workspace";
     private static final String[] COLOR_NAMES = {"雾紫", "青绿", "雾蓝", "暖棕"};
     private static final int[] PALETTES = {0xffd3c9ff, 0xff95efdc, 0xffa5ddff, 0xffffc79d};
 
-    private enum OverlayForm { BALL, PILL, CARD }
-
-    private enum CardSize {
-        SMALL(220, 112, "小 220×112"), MEDIUM(CARD_WIDTH, CARD_HEIGHT, "中 240×124"),
-        LARGE(280, 148, "大 280×148");
-
-        final int width;
-        final int height;
-        final String label;
-
-        CardSize(int width, int height, String label) {
-            this.width = width;
-            this.height = height;
-            this.label = label;
-        }
-    }
-
-    private enum OverlayMenu { NONE, ACTIONS, SIZES }
-
-    private enum OverlayTouch {
-        BODY, HEADER, CLOSE, CANCEL, COPY, ASK_AGAIN, MORE, BACK, ANALYZE, AUDIO, SUBTITLE,
-        SWAP_CONTENT, SIZES, SMALL, MEDIUM, LARGE
-    }
-
-    private FloatingCard overlay;
+    private final OverlayWindowHost<FloatingCard> overlayWindow = new OverlayWindowHost<>(CAPTURE_NONE);
     private SharedPreferences preferences;
     private String note;
-    private CardSize cardSize;
+    private FloatingCard.Placement overlayPlacement;
     private int opacityPercent;
     private int paletteIndex;
     private boolean roundCorners = true;
     private boolean edgeHighlight = true;
-    private float horizontalPosition = 0.5f;
-    private float verticalPosition = 0.5f;
-    private volatile int captureMode = CAPTURE_NONE;
     private AlertDialog compatibilityConfirmation;
     private PrivacySessionManager privacySessions;
     private WirelessPairingUi wirelessPairing;
@@ -183,12 +115,20 @@ public final class ProbeActivity extends Activity {
     private static final int OPEN_STAGE_HEIGHT = 177;
     private SettingsPage currentPage;
     private WebView webView;
+    private AppUpdates appUpdates;
     private volatile String statusText = "";
     private String versionName = "";
+    private long versionCode;
+    private String signingFingerprint = "";
+    private volatile CrashReports.Record lastCrash;
+    private volatile String hiddenApiStatus = "not_checked";
+    private volatile String overlayFailure = "";
+    private volatile String diagnosticExportStatus = "";
+    private boolean diagnosticExportPending;
     private volatile boolean projectionConsentPending;
     private volatile String projectionStatus = "";
     private volatile String projectionError = "";
-    private volatile AnalysisStatus webAnalysisStatus = new AnalysisStatus(0, false, false, false, "");
+    private volatile AnalysisStatus webAnalysisStatus = new AnalysisStatus(0, false, false, false, "", false, false);
     private boolean analysisPending;
     private boolean analysisShown;
     private boolean analysisFailed;
@@ -197,12 +137,16 @@ public final class ProbeActivity extends Activity {
     private boolean modelImage = true;
     private boolean modelAudio;
     private AnalysisProvider.RequestScope analysisRequest;
+    private ScreenCaptureService.AnalysisHold mediaProjectionHold;
+    private AnalysisStream analysisStream;
+    private AnalysisRetry analysisRetry;
     private AnalysisProvider.RequestScope overlayQuestionRequest;
     private AnalysisHistory.Source analysisSource;
     private AnalysisProvider.RequestScope subtitleRequest;
     private boolean pendingAudioAfterPermission;
     private boolean pendingSubtitlesAfterPermission;
     private boolean activityResumed;
+    private boolean privacyEntryPending;
     private volatile boolean reviewingAccess;
     private AnalysisProvider.RequestScope accessReview;
     private boolean captionsOnOpen;
@@ -239,7 +183,7 @@ public final class ProbeActivity extends Activity {
     private final Runnable overlayPermissionCheck = new Runnable() {
         @Override
         public void run() {
-            if (overlay == null || isFinishing() || isDestroyed()) {
+            if (overlayWindow.view() == null || isFinishing() || isDestroyed()) {
                 return;
             }
             if (Settings.canDrawOverlays(ProbeActivity.this)) {
@@ -262,13 +206,79 @@ public final class ProbeActivity extends Activity {
         final boolean failed;
         final boolean textQuestion;
         final String result;
+        final boolean partial;
+        final boolean retryable;
 
-        AnalysisStatus(long revision, boolean pending, boolean failed, boolean textQuestion, String result) {
+        AnalysisStatus(long revision, boolean pending, boolean failed, boolean textQuestion, String result,
+                boolean partial, boolean retryable) {
             this.revision = revision;
             this.pending = pending;
             this.failed = failed;
             this.textQuestion = textQuestion;
             this.result = result;
+            this.partial = partial;
+            this.retryable = retryable;
+        }
+    }
+
+    private static final class AnalysisRetry {
+        final Runnable action;
+        final boolean textQuestion;
+        final boolean webVisible;
+
+        AnalysisRetry(Runnable action, boolean textQuestion, boolean webVisible) {
+            this.action = action;
+            this.textQuestion = textQuestion;
+            this.webVisible = webVisible;
+        }
+    }
+
+    private final class AnalysisStream {
+        final AnalysisProvider.RequestScope request;
+        final AnalysisRetry retry;
+        private final Runnable deliver = this::showLatest;
+        private String latest = "";
+        private String visible = "";
+        private boolean scheduled;
+        private boolean received;
+        private boolean stopped;
+
+        AnalysisStream(AnalysisProvider.RequestScope request, AnalysisRetry retry) {
+            this.request = request;
+            this.retry = retry;
+        }
+
+        synchronized void receive(String answer) {
+            if (stopped || answer == null || answer.isEmpty()) return;
+            latest = displayAnalysisText(answer);
+            if (latest.isEmpty() || scheduled) return;
+            scheduled = true;
+            windowHandler.postDelayed(deliver, received ? ANALYSIS_STREAM_REFRESH_MS : 0);
+            received = true;
+        }
+
+        synchronized boolean stop() {
+            stopped = true;
+            latest = "";
+            windowHandler.removeCallbacks(deliver);
+            return received;
+        }
+
+        private void showLatest() {
+            String text;
+            synchronized (this) {
+                scheduled = false;
+                if (stopped) return;
+                text = latest;
+            }
+            if (analysisStream != this || analysisRequest != request || !analysisPending
+                    || text.equals(visible) || isFinishing() || isDestroyed()) return;
+            visible = text;
+            if (!retry.textQuestion) {
+                analysisResult = text;
+                redrawOverlay();
+            }
+            if (retry.webVisible) publishAnalysisStatus(false, text, retry.textQuestion, true);
         }
     }
 
@@ -289,16 +299,20 @@ public final class ProbeActivity extends Activity {
         privacySessions = new PrivacySessionManager(this, preferences, this::pushState);
         wirelessPairing = new WirelessPairingUi(this, privacySessions);
         try {
-            versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            versionName = info.versionName;
+            versionCode = info.getLongVersionCode();
         } catch (PackageManager.NameNotFoundException ignored) {
             // Leave the app version unavailable if Android cannot resolve its package.
         }
-        horizontalPosition = readOverlayPosition(OVERLAY_POSITION_X);
-        verticalPosition = readOverlayPosition(OVERLAY_POSITION_Y);
+        signingFingerprint = ReleaseIdentity.fingerprints(this);
+        appUpdates = new AppUpdates(this, this::pushState, versionName, versionCode, signingFingerprint, state);
+        lastCrash = CrashReports.read(this);
+        diagnosticExportPending = state != null && state.getBoolean("diagnosticExportPending");
+        overlayPlacement = new FloatingCard.Placement(preferences);
         workspace = new WorkspaceAccess(this);
         history = AnalysisHistory.get(this);
         note = preferences.getString("note", "");
-        cardSize = readCardSize();
         opacityPercent = clamp(preferences.getInt("opacity", 100), MIN_OPACITY, 100);
         paletteIndex = clamp(preferences.getInt("color", 0), 0, PALETTES.length - 1);
         projectionConsentPending = state != null && state.getBoolean("projectionConsentPending");
@@ -321,10 +335,15 @@ public final class ProbeActivity extends Activity {
         getSystemService(AppOpsManager.class).startWatchingMode(
                 AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, getPackageName(), overlayPermissionListener);
         buildControls();
+        appUpdates.restore();
         updateStatus(null);
         ScreenCaptureService.addStateListener(projectionListener);
         updateProjectionStatus();
-        applyIntent(getIntent());
+        if (state != null && PrivacyWindowShortcutActivity.ACTION.equals(getIntent().getAction())) {
+            privacyEntryPending = state.getBoolean("privacyEntryPending");
+        } else {
+            applyIntent(getIntent());
+        }
     }
 
     @Override
@@ -337,6 +356,7 @@ public final class ProbeActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        appUpdates.resumed();
         island.setSuspended(true);
         rootManagerAvailable = magiskLaunchIntent() != null;
         privacySessions.refresh();
@@ -347,12 +367,15 @@ public final class ProbeActivity extends Activity {
                 showOverlay("skip", false);
                 break;
             case UNSUPPORTED:
+                hiddenApiStatus = "blocked";
+                overlayFailure = "hidden_api_blocked";
                 privacySessions.unsupportedSession();
                 updateStatus("当前系统无法在严格小窗会话中提供截图排除。");
                 break;
             case NONE:
                 break;
         }
+        openPrivacyEntryIfResumed();
     }
 
     @Override
@@ -369,10 +392,13 @@ public final class ProbeActivity extends Activity {
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
+        appUpdates.save(state);
         state.putBoolean("projectionConsentPending", projectionConsentPending);
         state.putString("projectionStatus", projectionStatus);
         state.putString("projectionError", projectionError);
         state.putBoolean("workspaceWriteRequested", workspaceWriteRequested);
+        state.putBoolean("diagnosticExportPending", diagnosticExportPending);
+        state.putBoolean("privacyEntryPending", privacyEntryPending);
         super.onSaveInstanceState(state);
     }
 
@@ -382,7 +408,7 @@ public final class ProbeActivity extends Activity {
             webView.evaluateJavascript(
                     "window.__seransGoBack ? window.__seransGoBack() : false", handled -> {
                         if ("false".equals(handled) && !isFinishing()) {
-                            if (overlay == null && !preferences.getBoolean("web_island", false)) {
+                            if (overlayWindow.view() == null && !preferences.getBoolean("web_island", false)) {
                                 super.onBackPressed();
                             } else {
                                 moveTaskToBack(true);
@@ -396,6 +422,7 @@ public final class ProbeActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        appUpdates.close();
         getSystemService(AppOpsManager.class).stopWatchingMode(overlayPermissionListener);
         if (compatibilityConfirmation != null) {
             compatibilityConfirmation.dismiss();
@@ -429,13 +456,18 @@ public final class ProbeActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (appUpdates.onResult(requestCode, resultCode, data)) return;
+        if (requestCode == DIAGNOSTIC_EXPORT) {
+            completeDiagnosticExport(resultCode, data);
+            return;
+        }
         if (requestCode == WORKSPACE_CONSENT) {
             if (resultCode == RESULT_OK && data != null) {
                 boolean writable = workspaceWriteRequested && "full".equals(accessMode());
                 localDataWorker.execute(() -> {
                     try {
                         workspace.acceptDirectory(data, writable);
-                        addDiagnostic("已更新工作区授权");
+                        addDiagnostic(DiagnosticEvent.WORKSPACE_GRANTED);
                         runOnUiThread(this::openWorkspace);
                     } catch (IOException | JSONException error) {
                         runOnUiThread(() -> updateStatus(error.getMessage()));
@@ -479,11 +511,15 @@ public final class ProbeActivity extends Activity {
 
     private void updateProjectionStatus() {
         if (!ScreenCaptureService.isActive()) {
-            cancelMediaWork();
             String error = ScreenCaptureService.getLastError();
+            boolean releasedWhenIdle = ScreenCaptureService.wasIdleRelease();
+            if (!releasedWhenIdle) cancelMediaWork();
             if (error != null) {
                 projectionStatus = "failed";
                 projectionError = error;
+            } else if (releasedWhenIdle) {
+                projectionStatus = "idle_released";
+                projectionError = "";
             }
         } else {
             projectionStatus = "";
@@ -532,7 +568,7 @@ public final class ProbeActivity extends Activity {
     }
 
     private void analyzeScreen(String question, AnalysisHistory.Source source) {
-        if (captureMode == CAPTURE_SECURE) {
+        if (overlayWindow.protection() == CAPTURE_SECURE) {
             updateStatus("请先关闭兼容小窗，再识图，以免截屏被拦截或出现黑块。");
             return;
         }
@@ -540,13 +576,14 @@ public final class ProbeActivity extends Activity {
     }
 
     private void analyzeAuthorizedScreen(String question, AnalysisHistory.Source source) {
-        if (captureMode == CAPTURE_SECURE) {
+        if (overlayWindow.protection() == CAPTURE_SECURE) {
             updateStatus("请先关闭兼容小窗，再识图，以免截屏被拦截或出现黑块。");
             return;
         }
         if (!canStartAnalysis()) {
             return;
         }
+        clearAnalysisRetry(true);
         Log.i(TAG, "Analyze requested, projection=" + ScreenCaptureService.isActive());
         preferences.edit()
                 .putInt("stat_scanCount", preferences.getInt("stat_scanCount", 0) + 1)
@@ -567,9 +604,12 @@ public final class ProbeActivity extends Activity {
         AnalysisProvider.RequestScope request = new AnalysisProvider.RequestScope();
         analysisRequest = request;
         analysisSource = source;
+        mediaProjectionHold = ScreenCaptureService.holdForAnalysis();
         analysisPending = true;
         analysisFailed = false;
         audioSource = false;
+        startAnalysisStream(request, false, source != AnalysisHistory.Source.WINDOW_IMAGE,
+                () -> analyzeScreen(question, source));
         showAnalysisText("正在分析当前画面…");
         ScreenCaptureService.capture(new ScreenCaptureService.CaptureCallback() {
             @Override
@@ -586,7 +626,7 @@ public final class ProbeActivity extends Activity {
             @Override
             public void onError(String message) {
                 if (ScreenCaptureService.OBSCURED_FRAME.equals(message)) {
-                    addDiagnostic("屏幕采集画面超过三分之二接近纯黑");
+                    addDiagnostic(DiagnosticEvent.CAPTURE_OBSCURED);
                 }
                 Log.w(TAG, "Capture failed: " + message);
                 failAnalysis(request, message);
@@ -602,6 +642,7 @@ public final class ProbeActivity extends Activity {
         if (!canStartAnalysis()) {
             return;
         }
+        clearAnalysisRetry(true);
         Log.i(TAG, "Audio requested, projection=" + ScreenCaptureService.isActive());
         if (!modelAudio) {
             finishAnalysis("当前模型没有开启音频输入，请到「模型与 API 设置」里打开。", true);
@@ -623,6 +664,7 @@ public final class ProbeActivity extends Activity {
         AnalysisProvider.RequestScope request = new AnalysisProvider.RequestScope();
         analysisRequest = request;
         analysisSource = AnalysisHistory.Source.WINDOW_AUDIO;
+        mediaProjectionHold = ScreenCaptureService.holdForAnalysis();
         analysisPending = true;
         analysisFailed = false;
         audioSource = true;
@@ -656,6 +698,7 @@ public final class ProbeActivity extends Activity {
         if (!canStartAnalysis()) {
             return;
         }
+        clearAnalysisRetry(true);
         if (question.isEmpty()) {
             finishAnalysis("请先输入问题。", true, !showInWindow);
             return;
@@ -669,6 +712,8 @@ public final class ProbeActivity extends Activity {
         analysisSource = AnalysisHistory.Source.QUESTION;
         analysisPending = true;
         analysisFailed = false;
+        startAnalysisStream(request, !showInWindow, !showInWindow,
+                () -> askTextQuestion(question, context, showInWindow));
         if (showInWindow) {
             overlayQuestionRequest = request;
             audioSource = false;
@@ -701,6 +746,36 @@ public final class ProbeActivity extends Activity {
         AnalysisProvider.AnalysisResult run() throws IOException;
     }
 
+    private void startAnalysisStream(AnalysisProvider.RequestScope request, boolean textQuestion,
+            boolean webVisible, Runnable retry) {
+        AnalysisStream stream = new AnalysisStream(request, new AnalysisRetry(retry, textQuestion, webVisible));
+        analysisStream = stream;
+        request.setProgress(stream::receive);
+    }
+
+    private AnalysisRetry stopAnalysisStream() {
+        AnalysisStream stream = analysisStream;
+        analysisStream = null;
+        return stream != null && stream.stop() ? stream.retry : null;
+    }
+
+    private void clearAnalysisRetry(boolean includeTextQuestion) {
+        AnalysisRetry previousRetry = analysisRetry;
+        if (previousRetry == null || (!includeTextQuestion && previousRetry.textQuestion)) return;
+        analysisRetry = null;
+        AnalysisStatus previous = webAnalysisStatus;
+        if (previous.retryable) publishAnalysisStatus(false, previous.result, previous.textQuestion);
+        if (!previousRetry.textQuestion) redrawOverlay();
+    }
+
+    private void retryAnalysis(boolean fromOverlay) {
+        AnalysisRetry retry = analysisRetry;
+        if (retry == null || !canStartAnalysis() || "web".equals(accessMode())
+                || (fromOverlay ? retry.textQuestion : !retry.webVisible)) return;
+        clearAnalysisRetry(true);
+        retry.action.run();
+    }
+
     private void submitAnalysis(AnalysisProvider.RequestScope request, AnalysisProvider.Profile profile,
             AnalysisHistory.Source source, AnalysisWork work, String rejectedMessage) {
         try {
@@ -720,9 +795,11 @@ public final class ProbeActivity extends Activity {
     private void failAnalysis(AnalysisProvider.RequestScope request, String message) {
         if (analysisRequest == request) {
             boolean textQuestion = analysisSource == AnalysisHistory.Source.QUESTION && overlayQuestionRequest != request;
+            analysisRetry = stopAnalysisStream();
             overlayQuestionRequest = null;
             analysisRequest = null;
             analysisSource = null;
+            releaseMediaProjectionHold();
             finishAnalysis(message, true, textQuestion);
         }
     }
@@ -732,8 +809,10 @@ public final class ProbeActivity extends Activity {
         if (analysisRequest != request || isDestroyed()) {
             return;
         }
+        stopAnalysisStream();
         analysisRequest = null;
         analysisSource = null;
+        releaseMediaProjectionHold();
         boolean textQuestion = source == AnalysisHistory.Source.QUESTION && overlayQuestionRequest != request;
         overlayQuestionRequest = null;
         if (result.answer == null || result.answer.trim().isEmpty()) {
@@ -742,6 +821,7 @@ public final class ProbeActivity extends Activity {
         }
         long timestamp = System.currentTimeMillis();
         String question = result.question == null ? "" : result.question.trim();
+        finishAnalysis(result.answer, false, textQuestion);
         try {
             localDataWorker.execute(() -> {
                 try {
@@ -749,11 +829,10 @@ public final class ProbeActivity extends Activity {
                 } catch (RuntimeException error) {
                     Log.w(TAG, "Unable to store local analysis history");
                 }
-                runOnUiThread(() -> finishAnalysis(result.answer, false, textQuestion));
+                pushState();
             });
         } catch (RejectedExecutionException ignored) {
             Log.w(TAG, "Local analysis history worker is unavailable");
-            finishAnalysis(result.answer, false, textQuestion);
         }
     }
 
@@ -776,16 +855,25 @@ public final class ProbeActivity extends Activity {
         cancelMediaWork(false);
     }
 
+    private void releaseMediaProjectionHold() {
+        if (mediaProjectionHold == null) return;
+        mediaProjectionHold.close();
+        mediaProjectionHold = null;
+    }
+
     private void cancelMediaWork(boolean includeTextQuestion) {
         stopSubtitleSession();
         pendingAudioAfterPermission = false;
         pendingSubtitlesAfterPermission = false;
+        clearAnalysisRetry(includeTextQuestion);
         boolean textQuestion = analysisSource == AnalysisHistory.Source.QUESTION && overlayQuestionRequest == null;
         if (analysisRequest != null && (includeTextQuestion || !textQuestion)) {
             analysisRequest.cancel();
+            stopAnalysisStream();
             overlayQuestionRequest = null;
             analysisRequest = null;
             analysisSource = null;
+            releaseMediaProjectionHold();
             analysisPending = false;
             analysisFailed = true;
             if (!textQuestion) {
@@ -834,13 +922,10 @@ public final class ProbeActivity extends Activity {
         if (isDestroyed()) {
             return;
         }
-        String message = text == null ? "" : text.trim();
+        String message = displayAnalysisText(text);
         if (message.isEmpty()) {
             message = "分析服务没有返回可显示的内容。";
             analysisFailed = true;
-        }
-        if (message.length() > ANALYSIS_MAX_CHARS) {
-            message = TextBoundaries.prefix(message, ANALYSIS_MAX_CHARS) + "…";
         }
         Log.i(TAG, "Analysis finished failed=" + analysisFailed + " chars=" + message.length());
         if (textQuestion) {
@@ -848,6 +933,12 @@ public final class ProbeActivity extends Activity {
         } else {
             showAnalysisText(message);
         }
+    }
+
+    private static String displayAnalysisText(String text) {
+        String message = text == null ? "" : text.trim();
+        return message.length() > ANALYSIS_MAX_CHARS
+                ? TextBoundaries.prefix(message, ANALYSIS_MAX_CHARS) + "…" : message;
     }
 
     private void showAnalysisText(String text) {
@@ -864,8 +955,14 @@ public final class ProbeActivity extends Activity {
     }
 
     private void publishAnalysisStatus(boolean finished, String result, boolean textQuestion) {
+        publishAnalysisStatus(finished, result, textQuestion, false);
+    }
+
+    private void publishAnalysisStatus(boolean finished, String result, boolean textQuestion, boolean partial) {
         long revision = webAnalysisStatus.revision + (finished ? 1 : 0);
-        webAnalysisStatus = new AnalysisStatus(revision, analysisPending, analysisFailed, textQuestion, result);
+        boolean retryable = finished && analysisFailed && analysisRetry != null && analysisRetry.webVisible;
+        webAnalysisStatus = new AnalysisStatus(revision, analysisPending, analysisFailed, textQuestion, result,
+                partial, retryable);
         pushState();
     }
 
@@ -882,7 +979,7 @@ public final class ProbeActivity extends Activity {
     }
 
     private void toggleAnalysisView() {
-        if (overlay == null || !canSwapContent()) {
+        if (overlayWindow.view() == null || !canSwapContent()) {
             return;
         }
         if (subtitleShown) {
@@ -932,14 +1029,14 @@ public final class ProbeActivity extends Activity {
         AnalysisProvider.RequestScope request = new AnalysisProvider.RequestScope();
         subtitleRequest = request;
         Log.i(TAG, "Subtitles start, chunk=" + SUBTITLE_CHUNK_SECONDS + "s");
+        clearAnalysisRetry(true);
         subtitleText.setLength(0);
         captionPreview = "";
         subtitleShown = true;
         analysisShown = false;
         subtitleActive = true;
-        if (overlay != null) {
-            overlay.followLatestSubtitle = true;
-        }
+        FloatingCard shown = overlayWindow.view();
+        if (shown != null) shown.followSubtitle();
         ScreenCaptureService.startSubtitles(SUBTITLE_CHUNK_SECONDS, new ScreenCaptureService.SubtitleCallback() {
             @Override
             public void onChunk(byte[] wav) {
@@ -1051,7 +1148,7 @@ public final class ProbeActivity extends Activity {
     }
 
     private void recordReviewUsage(AnalysisProvider.Profile profile, AnalysisProvider.AnalysisResult result) {
-        addDiagnostic(result == null ? "权限审查请求未完成" : "已收到权限审查结果");
+        addDiagnostic(result == null ? DiagnosticEvent.REVIEW_UNFINISHED : DiagnosticEvent.REVIEW_COMPLETE);
         if (result != null) {
             recordUsageOnly(profile, result);
         }
@@ -1072,7 +1169,26 @@ public final class ProbeActivity extends Activity {
         }
     }
 
-    private void addDiagnostic(String event) {
+    private enum DiagnosticEvent {
+        WORKSPACE_GRANTED("已更新工作区授权"),
+        CAPTURE_OBSCURED("屏幕采集画面超过三分之二接近纯黑"),
+        REVIEW_UNFINISHED("权限审查请求未完成"),
+        REVIEW_COMPLETE("已收到权限审查结果"),
+        BROWSER_SEARCH("已打开浏览器搜索"),
+        API_SEARCH_COMPLETE("DeepSeek 联网搜索请求已结束"),
+        WORKSPACE_COPY("已保存一份工作区文档副本"),
+        PROTECTION_UNAVAILABLE("系统未提供小窗要求的截屏保护"),
+        COMPATIBILITY_OPEN("兼容小窗已开启"),
+        STRICT_OPEN("隐私小窗已开启");
+
+        final String label;
+
+        DiagnosticEvent(String label) {
+            this.label = label;
+        }
+    }
+
+    private void addDiagnostic(DiagnosticEvent event) {
         synchronized (diagnostics) {
             if (diagnostics.length() >= 24) {
                 diagnostics.remove(0);
@@ -1080,12 +1196,112 @@ public final class ProbeActivity extends Activity {
             JSONObject item = new JSONObject();
             try {
                 item.put("at", System.currentTimeMillis());
-                item.put("event", event);
+                item.put("code", event.name());
+                item.put("event", event.label);
                 diagnostics.put(item);
             } catch (JSONException ignored) {
                 // Fixed keys and a local message.
             }
         }
+    }
+
+    private JSONObject diagnosticReport() {
+        JSONObject report = new JSONObject();
+        try {
+            JSONObject app = new JSONObject();
+            app.put("versionName", versionName);
+            app.put("versionCode", versionCode);
+            app.put("androidApi", Build.VERSION.SDK_INT);
+            app.put("signingFingerprintSha256", signingFingerprint);
+            JSONObject backends = privacySessions.snapshot();
+            boolean permission = Settings.canDrawOverlays(this);
+            int protection = permission ? overlayWindow.protection() : CAPTURE_NONE;
+            String recent = overlayFailure;
+            JSONObject overlayReport = new JSONObject();
+            overlayReport.put("mode", protection == CAPTURE_SKIPPED ? "excluded"
+                    : protection == CAPTURE_SECURE ? "secure" : "off");
+            overlayReport.put("overlayAllowed", permission);
+            overlayReport.put("hiddenApi", hiddenApiStatus);
+            overlayReport.put("backend", backends.optString("selected"));
+            overlayReport.put("sessionReady", backends.optBoolean("sessionReady"));
+            String backendFailure = backends.optString("failure");
+            overlayReport.put("backendFailure", backendFailure);
+            overlayReport.put("recentFailure", recent.isEmpty() ? backendFailure : recent);
+            report.put("schema", 1);
+            report.put("app", app);
+            report.put("overlay", overlayReport);
+            CrashReports.Record crash = lastCrash;
+            report.put("crash", crash == null ? JSONObject.NULL : crash.toJson());
+            synchronized (diagnostics) {
+                report.put("events", new JSONArray(diagnostics.toString()));
+            }
+        } catch (JSONException ignored) {
+            return new JSONObject();
+        }
+        return report;
+    }
+
+    private void chooseDiagnosticExport() {
+        if (!activityResumed || diagnosticExportPending || "writing".equals(diagnosticExportStatus)) return;
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "serans-ate-diagnostics.json");
+        diagnosticExportPending = true;
+        diagnosticExportStatus = "choosing";
+        pushState();
+        try {
+            startActivityForResult(create, DIAGNOSTIC_EXPORT);
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            diagnosticExportPending = false;
+            diagnosticExportStatus = "failed";
+            pushState();
+        }
+    }
+
+    private void completeDiagnosticExport(int resultCode, Intent data) {
+        if (!diagnosticExportPending) return;
+        diagnosticExportPending = false;
+        Uri destination = data != null ? data.getData() : null;
+        if (resultCode != RESULT_OK || destination == null) {
+            diagnosticExportStatus = "cancelled";
+            pushState();
+            return;
+        }
+        if (!"content".equals(destination.getScheme())) {
+            diagnosticExportStatus = "failed";
+            pushState();
+            return;
+        }
+        diagnosticExportStatus = "writing";
+        pushState();
+        JSONObject snapshot = diagnosticReport();
+        localDataWorker.execute(() -> {
+            boolean saved = false;
+            try (java.io.OutputStream target = getContentResolver().openOutputStream(destination, "wt")) {
+                if (target != null) {
+                    target.write(snapshot.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    saved = true;
+                }
+            } catch (IOException | JSONException | SecurityException failure) {
+                saved = false;
+            }
+            final String result = saved ? "saved" : "failed";
+            runOnUiThread(() -> {
+                diagnosticExportStatus = result;
+                pushState();
+            });
+        });
+    }
+
+    private void acknowledgeCrashNotice() {
+        CrashReports.Record visible = lastCrash;
+        if (visible == null || !visible.isUnread()) return;
+        localDataWorker.execute(() -> {
+            if (!CrashReports.markSeen(this, visible.id)) return;
+            lastCrash = CrashReports.read(this);
+            pushState();
+        });
     }
 
     private boolean isWebSearchEnabled() {
@@ -1100,7 +1316,7 @@ public final class ProbeActivity extends Activity {
         Uri url = Uri.parse("https://www.bing.com/search").buildUpon()
                 .appendQueryParameter("q", query).build();
         openDeviceSettings(new Intent(Intent.ACTION_VIEW, url));
-        addDiagnostic("已打开浏览器搜索");
+        addDiagnostic(DiagnosticEvent.BROWSER_SEARCH);
     }
 
     private static JSONObject searchState(JSONArray hits, boolean loading, String error) {
@@ -1159,7 +1375,7 @@ public final class ProbeActivity extends Activity {
                     searchLinks = links;
                     searchState = result;
                 }
-                addDiagnostic("DeepSeek 联网搜索请求已结束");
+                addDiagnostic(DiagnosticEvent.API_SEARCH_COMPLETE);
                 runOnUiThread(this::pushState);
             });
         } catch (RejectedExecutionException ignored) {
@@ -1301,7 +1517,7 @@ public final class ProbeActivity extends Activity {
                         }
                         try {
                             workspace.saveNewText(copy, output);
-                            addDiagnostic("已保存一份工作区文档副本");
+                            addDiagnostic(DiagnosticEvent.WORKSPACE_COPY);
                             runOnUiThread(() -> updateStatus("已保存 " + copy));
                         } catch (IOException | JSONException error) {
                             runOnUiThread(() -> updateStatus(error.getMessage()));
@@ -1331,7 +1547,7 @@ public final class ProbeActivity extends Activity {
                 transcribeScreen();
                 break;
             case "captions":
-                if (captureMode != CAPTURE_NONE || !privacySessions.canDisplayStrict()) {
+                if (overlayWindow.protection() != CAPTURE_NONE || !privacySessions.canDisplayStrict()) {
                     toggleSubtitles();
                 } else {
                     captionsOnOpen = true;
@@ -1418,88 +1634,20 @@ public final class ProbeActivity extends Activity {
         return TextBoundaries.suffix(text, limit).trim();
     }
 
-    private CardSize readCardSize() {
-        String preset = preferences.getString("overlayCardSize", "");
-        for (CardSize size : CardSize.values()) {
-            if (size.name().equals(preset)) return size;
-        }
-        int previousWidth = preferences.getInt("widthDp", CARD_WIDTH);
-        if (previousWidth <= 230) return CardSize.SMALL;
-        if (previousWidth >= 260) return CardSize.LARGE;
-        return CardSize.MEDIUM;
-    }
-
     private void resetOverlayScroll() {
-        if (overlay != null) {
-            overlay.scrollOffset = 0;
-            overlay.followLatestSubtitle = true;
-            overlay.drawCard();
+        FloatingCard shown = overlayWindow.view();
+        if (shown != null) {
+            shown.resetScroll();
         }
-    }
-
-    private float readOverlayPosition(String key) {
-        float position = preferences.getFloat(key, 0.5f);
-        return Float.isFinite(position) ? Math.max(0f, Math.min(position, 1f)) : 0.5f;
-    }
-
-    private void persistOverlayPosition() {
-        preferences.edit()
-                .putFloat(OVERLAY_POSITION_X, horizontalPosition)
-                .putFloat(OVERLAY_POSITION_Y, verticalPosition)
-                .apply();
-    }
-
-    private Rect usableBounds() {
-        WindowMetrics metrics = getSystemService(WindowManager.class).getCurrentWindowMetrics();
-        Insets insets = metrics.getWindowInsets().getInsetsIgnoringVisibility(
-                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-        Rect bounds = new Rect(metrics.getBounds());
-        bounds.inset(insets.left, insets.top, insets.right, insets.bottom);
-        return bounds;
-    }
-
-    private SizeLimits sizeLimits() {
-        return new SizeLimits(usableBounds(), getResources().getDisplayMetrics().density);
     }
 
     private static int clamp(int value, int min, int max) {
         return Math.max(min, Math.min(value, max));
     }
 
-    private static final class SizeLimits {
-        final int width;
-        final int height;
-        final int minWidth;
-        final int minHeight;
-        final long halfArea;
-        final float density;
-
-        SizeLimits(Rect bounds, float density) {
-            this.density = density;
-            width = Math.max(1, (int) (bounds.width() / density));
-            height = Math.max(1, (int) (bounds.height() / density));
-            halfArea = (long) bounds.width() * bounds.height() / 2;
-            minWidth = Math.min(MIN_WIDTH, width);
-            minHeight = Math.min(MIN_HEIGHT, maxHeightFor(minWidth));
-        }
-
-        int maxWidthFor(int heightDp) {
-            return Math.max(1, Math.min(width,
-                    (int) (halfArea / Math.max(1, Math.round(heightDp * density)) / density)));
-        }
-
-        int maxHeightFor(int widthDp) {
-            return Math.max(1, Math.min(height,
-                    (int) (halfArea / Math.max(1, Math.round(widthDp * density)) / density)));
-        }
-
-    }
-
-
     private void redrawOverlay() {
-        if (overlay != null) {
-            overlay.drawCard();
-        }
+        FloatingCard shown = overlayWindow.view();
+        if (shown != null) shown.drawCard();
     }
 
     private void updateStatus(String message) {
@@ -1512,11 +1660,25 @@ public final class ProbeActivity extends Activity {
     }
 
     private void applyIntent(Intent intent) {
+        if (PrivacyWindowShortcutActivity.ACTION.equals(intent.getAction())) {
+            privacyEntryPending = true;
+            openPrivacyEntryIfResumed();
+            return;
+        }
         String mode = intent.getStringExtra("mode");
         if ("close".equals(mode)) {
             closeOverlay();
         } else if ("skip".equals(mode) || "secure".equals(mode)) {
             showOverlay("skip");
+        }
+    }
+
+    private void openPrivacyEntryIfResumed() {
+        if (!activityResumed || !privacyEntryPending) return;
+        privacyEntryPending = false;
+        FloatingCard shown = overlayWindow.view();
+        if (shown == null || shown.isCompatibility() || !shown.isAttachedToWindow()) {
+            requestPrivacyWindow(false);
         }
     }
 
@@ -1568,7 +1730,7 @@ public final class ProbeActivity extends Activity {
                 closeOverlay();
             }
         };
-        if (overlay != null) {
+        if (overlayWindow.view() != null) {
             new AlertDialog.Builder(this).setTitle("切换会关闭小窗")
                     .setMessage("切换后会结束旧会话。确认后可以用新后端重新打开小窗。")
                     .setNegativeButton("取消", null)
@@ -1584,6 +1746,7 @@ public final class ProbeActivity extends Activity {
         closeOverlay();
         captionsOnOpen = startCaptions;
         if (!Settings.canDrawOverlays(this)) {
+            overlayFailure = "overlay_permission_required";
             if (captionsOnOpen) {
                 captionsOnOpen = false;
                 toggleSubtitles();
@@ -1600,27 +1763,106 @@ public final class ProbeActivity extends Activity {
         attachOverlay(expandImmediately || captionsOnOpen ? OverlayForm.CARD : OverlayForm.BALL, false);
     }
 
+
+    private final FloatingCard.Listener floatingCardListener = new FloatingCard.Listener() {
+        @Override public FloatingCard.RenderState readState() {
+            boolean canRetry = analysisShown && overlayAnalysisFailed && !subtitleShown
+                    && analysisRetry != null && !analysisRetry.textQuestion;
+            boolean streaming = analysisStream != null && !analysisStream.retry.textQuestion
+                    && !analysisStream.visible.isEmpty();
+            return new FloatingCard.RenderState(subtitleText.toString(), analysisResult, note,
+                    opacityPercent, PALETTES[paletteIndex], analysisPending, subtitleShown, analysisShown,
+                    overlayAnalysisFailed, subtitleActive, modelImage, modelAudio, audioSource, roundCorners,
+                    edgeHighlight, canStartAnalysis(), canSwapContent(), canRetry, streaming);
+        }
+
+        @Override public void close() { closeOverlay(); }
+
+        @Override public void act(FloatingCard.OverlayTouch action) {
+            switch (action) {
+                case ASK_AGAIN: retryAnalysis(true); break;
+                case ANALYZE: analyzeScreen(null, AnalysisHistory.Source.WINDOW_IMAGE); break;
+                case AUDIO: transcribeScreen(); break;
+                case SUBTITLE: toggleSubtitles(); break;
+                case SWAP_CONTENT: toggleAnalysisView(); break;
+                default: break;
+            }
+        }
+
+        @Override public void submitQuestion(String question, String context) {
+            askTextQuestion(question, context, true);
+        }
+
+        @Override public boolean activityResumed() { return activityResumed; }
+
+        @Override public void questionUnavailable() {
+            updateStatus("请回到 SERANS-ATE 后再输入追问。");
+        }
+
+        @Override public boolean excludeFromCapture(FloatingCard view) {
+            return ProbeActivity.this.excludeFromCapture(view);
+        }
+
+        @Override public void protectionUnavailable() {
+            boolean captions = captionsOnOpen;
+            closeOverlay();
+            privacySessions.unsupportedSession();
+            if (captions) toggleSubtitles();
+            else showSkipUnavailable();
+        }
+
+        @Override public void surfaceReady(FloatingCard view) {
+            if (captionsOnOpen) {
+                view.post(() -> {
+                    if (overlayWindow.owns(view) && captionsOnOpen) {
+                        captionsOnOpen = false;
+                        toggleSubtitles();
+                    }
+                });
+            }
+        }
+
+        @Override public void framePresented(boolean compatibility) {
+            updateStatus(compatibility
+                    ? "兼容小窗已开启。截图可能被系统拦截，录屏也可能出现黑块。"
+                    : "小窗已开启。截屏和录屏里不会出现它。");
+            addDiagnostic(compatibility ? DiagnosticEvent.COMPATIBILITY_OPEN : DiagnosticEvent.STRICT_OPEN);
+        }
+
+        @Override public void suspended() { updateStatus("悬浮窗已暂停显示。"); }
+
+        @Override public void detached() {
+            resetOverlayState();
+            updateStatus("系统已关闭悬浮窗。");
+        }
+
+        @Override public void lost(FloatingCard view, String code, String message) {
+            overlayLost(view, code, message);
+        }
+    };
+
     private void attachOverlay(OverlayForm form, boolean compatibility) {
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         if (compatibility) {
             flags |= WindowManager.LayoutParams.FLAG_SECURE;
         }
         WindowManager.LayoutParams window = new WindowManager.LayoutParams(
-                dp(CARD_WIDTH), dp(CARD_HEIGHT), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                dp(FloatingCard.CARD_WIDTH), dp(FloatingCard.CARD_HEIGHT), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 flags, PixelFormat.TRANSLUCENT);
         window.gravity = Gravity.TOP | Gravity.LEFT;
         window.setFitInsetsTypes(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
         window.setFitInsetsIgnoringVisibility(true);
-        window.setTitle(getString(getApplicationInfo().labelRes));
+        window.setTitle(getApplicationInfo().loadLabel(getPackageManager()));
 
-        FloatingCard view = new FloatingCard(window, form, compatibility);
-        overlay = view;
+        overlayFailure = "";
+        FloatingCard view = new FloatingCard(this, overlayWindow, overlayPlacement,
+                floatingCardListener, window, form, compatibility);
         island.setWindowOpen(true);
         try {
-            view.manager.addView(view, window);
+            overlayWindow.attach(view, getSystemService(WindowManager.class), window);
             windowHandler.postDelayed(overlayPermissionCheck, 750L);
         } catch (WindowManager.BadTokenException | SecurityException ex) {
-            overlayLost(view, "系统暂时无法显示悬浮窗。");
+            overlayLost(view, "attach_failed", "系统暂时无法显示悬浮窗。");
         }
     }
 
@@ -1628,18 +1870,20 @@ public final class ProbeActivity extends Activity {
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        if (overlay != null && !Settings.canDrawOverlays(this)) {
-            overlayLost(overlay, "悬浮窗权限已撤销，小窗已关闭。");
+        FloatingCard shown = overlayWindow.view();
+        if (shown != null && !Settings.canDrawOverlays(this)) {
+            overlayLost(shown, "overlay_permission_revoked", "悬浮窗权限已撤销，小窗已关闭。");
             return;
         }
         island.refresh();
         pushState();
     }
 
-    private void overlayLost(FloatingCard view, String message) {
-        if (overlay != view) {
+    private void overlayLost(FloatingCard view, String code, String message) {
+        if (!overlayWindow.owns(view)) {
             return;
         }
+        overlayFailure = code;
         boolean startCaptions = captionsOnOpen;
         closeOverlay();
         if (startCaptions) {
@@ -1650,63 +1894,21 @@ public final class ProbeActivity extends Activity {
     }
 
     private boolean excludeFromCapture(SurfaceView view) {
-        SurfaceControl control = view.getSurfaceControl();
-        if (control == null) {
-            return false;
-        }
-        java.lang.reflect.Method skip = findSkipScreenshotMethod();
-        if (skip == null) {
-            return false;
-        }
-        Log.i(TAG, "Screenshot methods: setSkipScreenshot/" + skip.getParameterCount());
-        try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
-            if (skip.getParameterCount() == 2) {
-                skip.invoke(transaction, control, true);
-            } else {
-                skip.invoke(transaction, control);
-            }
-            transaction.apply();
-            return true;
-        } catch (ReflectiveOperationException | RuntimeException ex) {
-            Log.w(TAG, "Skip mechanism unavailable", ex);
-            return false;
-        }
-    }
-
-    static java.lang.reflect.Method findSkipScreenshotMethod() {
-        for (java.lang.reflect.Method candidate : SurfaceControl.Transaction.class.getMethods()) {
-            if (!"setSkipScreenshot".equals(candidate.getName())) {
-                continue;
-            }
-            Class<?>[] parameters = candidate.getParameterTypes();
-            boolean pair = parameters.length == 2 && parameters[0] == SurfaceControl.class
-                    && parameters[1] == boolean.class;
-            boolean single = parameters.length == 1 && parameters[0] == SurfaceControl.class;
-            if (pair || single) {
-                return candidate;
-            }
-        }
-        return null;
+        StrictSurfaceProtection.Outcome outcome = StrictSurfaceProtection.exclude(view);
+        hiddenApiStatus = outcome.hiddenApiStatus;
+        if (!outcome.failure.isEmpty()) overlayFailure = outcome.failure;
+        return outcome == StrictSurfaceProtection.Outcome.EXCLUDED;
     }
 
     void closeOverlay() {
-        FloatingCard closing = overlay;
+        OverlayWindowHost.Attachment<FloatingCard> closing = overlayWindow.retire();
         resetOverlayState();
-        if (closing != null) {
-            closing.releaseControls();
-            try {
-                closing.manager.removeViewImmediate(closing);
-            } catch (IllegalArgumentException ex) {
-                Log.d(TAG, "Floating window already detached");
-            }
-        }
+        if (closing != null) closing.remove(FloatingCard::releaseControls);
         updateStatus(null);
     }
 
     private void resetOverlayState() {
         windowHandler.removeCallbacks(overlayPermissionCheck);
-        overlay = null;
-        captureMode = CAPTURE_NONE;
         captionsOnOpen = false;
         cancelMediaWork();
         island.setWindowOpen(false);
@@ -1722,7 +1924,8 @@ public final class ProbeActivity extends Activity {
                 compatibilityConfirmation.dismiss();
             }
             preferences.edit().putBoolean(COMPATIBILITY_WINDOW, false).apply();
-            if (overlay != null && overlay.compatibility) {
+            FloatingCard shown = overlayWindow.view();
+            if (shown != null && shown.isCompatibility()) {
                 closeOverlay();
             }
             pushState();
@@ -1781,7 +1984,7 @@ public final class ProbeActivity extends Activity {
     }
 
     private void showSkipUnavailable() {
-        addDiagnostic("系统未提供小窗要求的截屏保护");
+        addDiagnostic(DiagnosticEvent.PROTECTION_UNAVAILABLE);
         updateStatus("当前系统不允许小窗跳过截屏，隐私模式没有开启。");
         if (!activityResumed) {
             android.widget.Toast.makeText(this, "系统未能启用小窗截图保护。", android.widget.Toast.LENGTH_SHORT).show();
@@ -1792,1238 +1995,6 @@ public final class ProbeActivity extends Activity {
                 .setMessage("当前系统未能启用截图保护。为了避免小窗出现在截图或录屏中，本次没有显示小窗。")
                 .setPositiveButton("关闭", null)
                 .show();
-    }
-
-    private final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
-        private final WindowManager manager = getSystemService(WindowManager.class);
-        private final int touchSlop = ViewConfiguration.get(ProbeActivity.this).getScaledTouchSlop();
-        private final boolean compatibility;
-        private final WindowManager.LayoutParams window;
-        private final CardAccessibility accessibility = new CardAccessibility();
-        private int surfaceProtection = CAPTURE_NONE;
-        private OverlayForm form;
-        private OverlayForm transitionFrom;
-        private OverlayMenu menu = OverlayMenu.NONE;
-        private ValueAnimator morph;
-        private ValueAnimator contentFade;
-        private float formProgress = 1f;
-        private int oldWidth, oldHeight, targetWidth, targetHeight;
-        private boolean ready;
-        private boolean confirmingClose;
-        private boolean dragging;
-        private boolean scrolling;
-        private boolean longPressed;
-        private boolean downInBody;
-        private boolean ignoreGesture;
-        private float downX, downY;
-        private int startX, startY, startScroll;
-        private OverlayTouch downAction = OverlayTouch.BODY;
-        private int scrollOffset;
-        private boolean followLatestSubtitle = true;
-        private CardLayout presentedLayout;
-        private OverlayText content;
-        private OverlayText previousContent;
-        private String renderedBody;
-        private CardLayout contentLayout;
-        private int contentAlpha = 255;
-        private AlertDialog questionDialog;
-        private boolean frameQueued;
-        private final Runnable drawNextFrame = () -> {
-            frameQueued = false;
-            drawCard();
-        };
-        private final Runnable longPress = () -> {
-            if (ready && overlay == this && form == OverlayForm.BALL && menu == OverlayMenu.NONE) {
-                longPressed = true;
-                performLongClick();
-            }
-        };
-
-        FloatingCard(WindowManager.LayoutParams window, OverlayForm form, boolean compatibility) {
-            super(ProbeActivity.this);
-            this.window = window;
-            this.form = form;
-            this.compatibility = compatibility;
-            setDimensions();
-            setInitialPosition();
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            setFocusable(true);
-            updateDescription();
-            if (compatibility) setSecure(true);
-            getHolder().setFormat(PixelFormat.TRANSLUCENT);
-            getHolder().addCallback(this);
-            setOnClickListener(view -> cycleForm());
-            setOnLongClickListener(view -> {
-                if (form != OverlayForm.BALL || menu != OverlayMenu.NONE || transitionFrom != null) return false;
-                setMenu(OverlayMenu.ACTIONS);
-                return true;
-            });
-        }
-
-        private void updateDescription() {
-            setContentDescription(menu == OverlayMenu.SIZES ? "小窗尺寸" : menu == OverlayMenu.ACTIONS ? "小窗菜单"
-                    : form == OverlayForm.BALL ? "隐私小球，点按展开胶囊，长按打开菜单"
-                    : form == OverlayForm.PILL ? "隐私小窗胶囊，点按展开卡片" : "隐私小窗卡片");
-        }
-
-        private void cycleForm() {
-            if (menu != OverlayMenu.NONE || confirmingClose) return;
-            switch (form) {
-                case BALL: morphTo(OverlayForm.PILL); break;
-                case PILL: morphTo(OverlayForm.CARD); break;
-                case CARD: morphTo(OverlayForm.PILL); break;
-            }
-        }
-
-        private int menuRows() {
-            return menu == OverlayMenu.SIZES ? 4 : 8;
-        }
-
-        private void setDimensions() {
-            SizeLimits limits = sizeLimits();
-            int width;
-            int height;
-            if (menu != OverlayMenu.NONE) {
-                height = Math.min(limits.height, menuRows() * TOUCH_DP);
-                width = Math.min(CARD_WIDTH, limits.maxWidthFor(height));
-            } else if (form == OverlayForm.BALL) {
-                width = height = TOUCH_DP;
-            } else if (form == OverlayForm.PILL) {
-                Paint label = new Paint();
-                label.setTypeface(Typeface.DEFAULT_BOLD);
-                label.setTextSize(sp(PILL_SP) / limits.density);
-                width = Math.min(limits.width, Math.max(PILL_WIDTH, (int) Math.ceil(label.measureText(pillLabel())) + 36));
-                height = PILL_HEIGHT;
-            } else {
-                Paint body = new Paint();
-                body.setTextSize(sp(BODY_SP) / limits.density);
-                int headerHeight = Math.max(HEAD_H, (int) Math.ceil(sp(TITLE_SP) / limits.density) + 12);
-                int lineHeight = (int) Math.ceil(body.getFontSpacing());
-                int minTextHeight = headerHeight + FOOT_H + lineHeight + 4;
-                height = Math.max(cardSize.height, minTextHeight + lineHeight);
-                int bodyWidth = Math.max(limits.minWidth, limits.maxWidthFor(minTextHeight));
-                width = Math.min(cardSize.width, bodyWidth);
-                height = Math.min(height, limits.maxHeightFor(width));
-            }
-            window.width = dp(width);
-            window.height = dp(height);
-        }
-
-        private boolean animationsEnabled() {
-            return !preferences.getBoolean("web_reduceMotion", false) && ValueAnimator.areAnimatorsEnabled();
-        }
-
-        private void morphTo(OverlayForm target) {
-            if (!ready || overlay != this || form == target || transitionFrom != null) return;
-            cancelMorph();
-            OverlayForm from = form;
-            Log.d(TAG, "Privacy overlay form " + from + " to " + target);
-            oldWidth = window.width;
-            oldHeight = window.height;
-            form = target;
-            setDimensions();
-            targetWidth = window.width;
-            targetHeight = window.height;
-            updateDescription();
-            if (!animationsEnabled()) {
-                setInitialPosition();
-                updateWindowLayout();
-                drawCard();
-                return;
-            }
-            transitionFrom = from;
-            formProgress = 0f;
-            window.width = oldWidth;
-            window.height = oldHeight;
-            ValueAnimator animation = ValueAnimator.ofFloat(0f, 1f);
-            morph = animation;
-            animation.setDuration(FORM_MS);
-            animation.setInterpolator(new PathInterpolator(.32f, .72f, 0f, 1f));
-            animation.addUpdateListener(frame -> {
-                formProgress = (float) frame.getAnimatedValue();
-                window.width = Math.round(oldWidth + (targetWidth - oldWidth) * formProgress);
-                window.height = Math.round(oldHeight + (targetHeight - oldHeight) * formProgress);
-                setInitialPosition();
-                if (updateWindowLayout()) queueFrame();
-            });
-            animation.addListener(new AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(Animator ended) {
-                    if (morph != ended) return;
-                    morph = null;
-                    transitionFrom = null;
-                    drawCard();
-                }
-            });
-            animation.start();
-        }
-
-        private void cancelMorph() {
-            ValueAnimator running = morph;
-            morph = null;
-            transitionFrom = null;
-            if (running != null) {
-                running.removeAllUpdateListeners();
-                running.removeAllListeners();
-                running.cancel();
-            }
-        }
-
-        private void releaseControls() {
-            removeCallbacks(longPress);
-            removeCallbacks(drawNextFrame);
-            frameQueued = false;
-            cancelMorph();
-            stopContentFade();
-            if (questionDialog != null) questionDialog.dismiss();
-        }
-
-        private boolean updateWindowLayout() {
-            if (overlay != this || !isAttachedToWindow()) return false;
-            try {
-                manager.updateViewLayout(this, window);
-                updateGestureExclusion();
-                return true;
-            } catch (IllegalArgumentException | SecurityException | WindowManager.BadTokenException ex) {
-                overlayLost(this, "系统已关闭悬浮窗。");
-                return false;
-            }
-        }
-
-        private RectF availableTravel() {
-            Rect bounds = usableBounds();
-            return new RectF(0, 0, Math.max(0, bounds.width() - window.width), Math.max(0, bounds.height() - window.height));
-        }
-
-        private void setInitialPosition() {
-            RectF travel = availableTravel();
-            window.x = Math.round(travel.right * horizontalPosition);
-            window.y = Math.round(travel.bottom * verticalPosition);
-        }
-
-        private void moveTo(int x, int y) {
-            RectF travel = availableTravel();
-            window.x = clamp(x, 0, Math.round(travel.right));
-            window.y = clamp(y, 0, Math.round(travel.bottom));
-            if (updateWindowLayout()) {
-                if (travel.right > 0) horizontalPosition = window.x / travel.right;
-                if (travel.bottom > 0) verticalPosition = window.y / travel.bottom;
-                queueFrame();
-            }
-        }
-
-        private void queueFrame() {
-            if (!frameQueued) {
-                frameQueued = true;
-                postOnAnimation(drawNextFrame);
-            }
-        }
-
-        private void updateGestureExclusion() {
-            int width = getWidth();
-            int height = getHeight();
-            float travel = availableTravel().right;
-            boolean left = window.x <= dp(1);
-            boolean right = window.x >= travel - dp(1);
-            if (!ready || menu != OverlayMenu.NONE || width == 0 || height == 0 || travel <= 0 || (!left && !right)) {
-                setSystemGestureExclusionRects(java.util.Collections.emptyList());
-                return;
-            }
-            int grip = form == OverlayForm.BALL ? width : Math.min(dp(20), width / 2);
-            Rect handle = new Rect(left ? 0 : width - grip, 0, left ? grip : width, Math.min(height, dp(TOUCH_DP)));
-            setSystemGestureExclusionRects(java.util.Collections.singletonList(handle));
-        }
-
-        @Override public boolean onTouchEvent(MotionEvent event) {
-            if (!ready || overlay != this) return false;
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) ignoreGesture = transitionFrom != null;
-            if (ignoreGesture) {
-                if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                    ignoreGesture = false;
-                }
-                return true;
-            }
-            if (transitionFrom != null) return true;
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    if (morph != null) {
-                        cancelMorph();
-                        setInitialPosition();
-                        updateWindowLayout();
-                    }
-                    downX = event.getRawX();
-                    downY = event.getRawY();
-                    startX = window.x;
-                    startY = window.y;
-                    startScroll = scrollOffset;
-                    dragging = scrolling = longPressed = false;
-                    downAction = actionAt(event);
-                    float density = getResources().getDisplayMetrics().density;
-                    downInBody = presentedLayout != null && presentedLayout.body.contains(event.getX() / density, event.getY() / density);
-                    if (form == OverlayForm.BALL && menu == OverlayMenu.NONE) postDelayed(longPress, 500L);
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                case MotionEvent.ACTION_UP:
-                    boolean released = event.getActionMasked() == MotionEvent.ACTION_UP;
-                    float dx = event.getRawX() - downX;
-                    float dy = event.getRawY() - downY;
-                    boolean moved = Math.hypot(dx, dy) > touchSlop;
-                    if (moved || released) removeCallbacks(longPress);
-                    if (longPressed) return true;
-                    if (!scrolling && !dragging && moved && menu == OverlayMenu.NONE && !confirmingClose) {
-                        scrolling = form == OverlayForm.CARD && downInBody && content != null && content.maxScroll() > 0 && Math.abs(dy) >= Math.abs(dx);
-                        dragging = !scrolling;
-                    }
-                    if (scrolling) {
-                        scrollToOffset(startScroll - Math.round(dy / getResources().getDisplayMetrics().density));
-                    } else if (dragging) {
-                        moveTo(startX + Math.round(dx), startY + Math.round(dy));
-                        if (released) snapToEdge();
-                    } else if (released && !moved && actionAt(event) == downAction) {
-                        activateTouch(downAction);
-                    }
-                    if (released) dragging = scrolling = false;
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    removeCallbacks(longPress);
-                    if (dragging) persistOverlayPosition();
-                    dragging = scrolling = false;
-                    return true;
-                default:
-                    return true;
-            }
-        }
-
-        private void snapToEdge() {
-            int travel = Math.round(availableTravel().right);
-            if (travel == 0) {
-                persistOverlayPosition();
-                return;
-            }
-            horizontalPosition = window.x < travel / 2f ? 0f : 1f;
-            persistOverlayPosition();
-            int from = window.x;
-            int to = Math.round(travel * horizontalPosition);
-            if (from == to || !animationsEnabled()) {
-                window.x = to;
-                if (updateWindowLayout()) drawCard();
-                return;
-            }
-            cancelMorph();
-            ValueAnimator animation = ValueAnimator.ofInt(from, to);
-            morph = animation;
-            animation.setDuration(120L);
-            animation.setInterpolator(new PathInterpolator(.2f, .9f, .25f, 1f));
-            animation.addUpdateListener(frame -> {
-                window.x = (int) frame.getAnimatedValue();
-                if (updateWindowLayout()) queueFrame();
-            });
-            animation.addListener(new AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(Animator ended) {
-                    if (morph == ended) morph = null;
-                }
-            });
-            animation.start();
-        }
-
-        private void scrollToOffset(int offset) {
-            if (content == null) return;
-            scrollOffset = clamp(offset, 0, content.maxScroll());
-            if (subtitleShown) followLatestSubtitle = scrollOffset == content.maxScroll();
-            drawCard();
-        }
-
-        private OverlayTouch actionAt(MotionEvent event) {
-            if (menu == OverlayMenu.NONE && form != OverlayForm.CARD) return OverlayTouch.HEADER;
-            float density = getResources().getDisplayMetrics().density;
-            float x = event.getX() / density;
-            float y = event.getY() / density;
-            for (OverlayTouch action : OverlayTouch.values()) {
-                if (action == OverlayTouch.BODY) continue;
-                RectF rect = actionBounds(action);
-                if (rect != null && rect.contains(x, y)) return action;
-            }
-            return !confirmingClose && menu == OverlayMenu.NONE && y < HEAD_H ? OverlayTouch.HEADER : OverlayTouch.BODY;
-        }
-
-        private void activateTouch(OverlayTouch action) {
-            if (!actionEnabled(action)) return;
-            switch (action) {
-                case HEADER: performClick(); break;
-                case CLOSE:
-                    if (confirmingClose) closeOverlay();
-                    else {
-                        if (menu != OverlayMenu.NONE) {
-                            setMenu(OverlayMenu.NONE);
-                            morphTo(OverlayForm.CARD);
-                        }
-                        confirmingClose = true;
-                        drawCard();
-                        announceForAccessibility("关闭小窗？");
-                    }
-                    break;
-                case CANCEL: confirmingClose = false; drawCard(); break;
-                case COPY: copyOverlayText(); break;
-                case ASK_AGAIN: showQuestionInput(); break;
-                case MORE: setMenu(OverlayMenu.ACTIONS); break;
-                case BACK: setMenu(menu == OverlayMenu.SIZES ? OverlayMenu.ACTIONS : OverlayMenu.NONE); break;
-                case SIZES: setMenu(OverlayMenu.SIZES); break;
-                case SMALL: case MEDIUM: case LARGE:
-                    cardSize = CardSize.valueOf(action.name());
-                    preferences.edit().putString("overlayCardSize", cardSize.name()).apply();
-                    setMenu(OverlayMenu.NONE);
-                    break;
-                case ANALYZE: case AUDIO: case SUBTITLE: case SWAP_CONTENT:
-                    setMenu(OverlayMenu.NONE);
-                    morphTo(OverlayForm.CARD);
-                    if (action == OverlayTouch.ANALYZE) analyzeScreen(null, AnalysisHistory.Source.WINDOW_IMAGE);
-                    if (action == OverlayTouch.AUDIO) transcribeScreen();
-                    if (action == OverlayTouch.SUBTITLE) toggleSubtitles();
-                    if (action == OverlayTouch.SWAP_CONTENT) toggleAnalysisView();
-                    break;
-                default: break;
-            }
-        }
-
-        private void setMenu(OverlayMenu target) {
-            if (menu == target || overlay != this) return;
-            cancelMorph();
-            menu = target;
-            updateDescription();
-            setDimensions();
-            setInitialPosition();
-            if (updateWindowLayout()) drawCard();
-        }
-
-        private OverlayTouch menuAction(int row) {
-            if (menu == OverlayMenu.SIZES) {
-                switch (row) {
-                    case 1: return OverlayTouch.SMALL;
-                    case 2: return OverlayTouch.MEDIUM;
-                    case 3: return OverlayTouch.LARGE;
-                    default: return OverlayTouch.BACK;
-                }
-            }
-            switch (row) {
-                case 1: return OverlayTouch.ANALYZE;
-                case 2: return OverlayTouch.AUDIO;
-                case 3: return OverlayTouch.SUBTITLE;
-                case 4: return OverlayTouch.SWAP_CONTENT;
-                case 5: return OverlayTouch.SIZES;
-                case 6: return OverlayTouch.ASK_AGAIN;
-                case 7: return OverlayTouch.CLOSE;
-                default: return OverlayTouch.BACK;
-            }
-        }
-
-        private boolean actionEnabled(OverlayTouch action) {
-            switch (action) {
-                case COPY: return canCopy();
-                case ASK_AGAIN: return canStartAnalysis();
-                case ANALYZE: return !compatibility && modelImage && canStartAnalysis();
-                case AUDIO: return modelAudio && canStartAnalysis();
-                case SUBTITLE: return !analysisPending && (modelAudio || subtitleActive);
-                case SWAP_CONTENT: return canSwapContent();
-                default: return true;
-            }
-        }
-
-        private RectF actionBounds(OverlayTouch action) {
-            if (!ready || transitionFrom != null) return null;
-            float density = getResources().getDisplayMetrics().density;
-            if (menu != OverlayMenu.NONE) {
-                for (int index = 0; index < menuRows(); index++) {
-                    if (menuAction(index) != action) continue;
-                    float row = getHeight() / density / menuRows();
-                    return new RectF(3, row * index, getWidth() / density - 3, row * (index + 1));
-                }
-                return null;
-            }
-            CardLayout card = presentedLayout;
-            if (form != OverlayForm.CARD || card == null) return null;
-            if (confirmingClose) {
-                return action == OverlayTouch.CLOSE ? card.confirm
-                        : action == OverlayTouch.CANCEL ? card.cancel : null;
-            }
-            switch (action) {
-                case CLOSE: return card.closeHit;
-                case BODY: return card.body;
-                case COPY: return card.copy;
-                case ASK_AGAIN: return card.askAgain;
-                case MORE: return card.more;
-                default: return null;
-            }
-        }
-
-        private String actionLabel(OverlayTouch action) {
-            switch (action) {
-                case CLOSE: return confirmingClose ? "确认关闭小窗" : "关闭小窗";
-                case CANCEL: return "取消关闭小窗";
-                case COPY: return "复制";
-                case ASK_AGAIN: return "再问";
-                case MORE: return "更多";
-                case BACK: return "返回";
-                case ANALYZE: return "识图";
-                case AUDIO: return "听音";
-                case SUBTITLE: return subtitleActive ? "停止字幕" : "开启字幕";
-                case SWAP_CONTENT: return "切换显示内容";
-                case SIZES: return "小窗尺寸";
-                case SMALL: return CardSize.SMALL.label;
-                case MEDIUM: return CardSize.MEDIUM.label;
-                case LARGE: return CardSize.LARGE.label;
-                default: return "结果正文";
-            }
-        }
-
-        private boolean canCopy() {
-            return !analysisPending && (subtitleShown ? subtitleText.length() > 0
-                    : analysisShown ? !analysisResult.isEmpty() : !note.trim().isEmpty());
-        }
-
-        private void copyOverlayText() {
-            if (!canCopy()) return;
-            android.content.ClipData clip = android.content.ClipData.newPlainText("Serans-ATE", overlayBody());
-            android.os.PersistableBundle extras = new android.os.PersistableBundle();
-            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-            clip.getDescription().setExtras(extras);
-            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
-            announceForAccessibility("已复制");
-        }
-
-        private void showQuestionInput() {
-            if (!canStartAnalysis() || questionDialog != null) return;
-            String context = canCopy() ? overlayBody() : "";
-            EditText input = new EditText(ProbeActivity.this);
-            input.setHint("输入追问");
-            input.setMaxLines(4);
-            input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
-            AlertDialog dialog = new AlertDialog.Builder(ProbeActivity.this).setTitle("再问")
-                    .setView(input).setNegativeButton("取消", null).setPositiveButton("发送", null).create();
-            if (dialog.getWindow() == null) return;
-            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            if (!activityResumed) dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-            dialog.setOnDismissListener(ignored -> { if (questionDialog == dialog) questionDialog = null; });
-            try {
-                dialog.show();
-                questionDialog = dialog;
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
-                    String question = input.getText().toString().trim();
-                    if (question.isEmpty()) {
-                        input.setError("请输入问题");
-                        return;
-                    }
-                    dialog.dismiss();
-                    setMenu(OverlayMenu.NONE);
-                    morphTo(OverlayForm.CARD);
-                    askTextQuestion(question, context, true);
-                });
-            } catch (WindowManager.BadTokenException | SecurityException failure) {
-                updateStatus("请回到 SERANS-ATE 后再输入追问。");
-            }
-        }
-
-        @Override public AccessibilityNodeProvider getAccessibilityNodeProvider() { return accessibility; }
-
-        @Override public boolean dispatchHoverEvent(MotionEvent event) {
-            return accessibility.hover(event) || super.dispatchHoverEvent(event);
-        }
-
-
-        private final class CardAccessibility extends AccessibilityNodeProvider {
-            private static final int NO_NODE = Integer.MIN_VALUE;
-            private int hoverId = NO_NODE;
-            private int focusedId = NO_NODE;
-            private int visibleControls = -1;
-            private int visibleScroll = -1;
-            private OverlayForm visibleForm;
-            private OverlayMenu visibleMenu;
-            private boolean closePrompt;
-            private boolean subtitlesRunning;
-
-            void drawn() {
-                int controls = 0;
-                for (OverlayTouch action : OverlayTouch.values()) {
-                    RectF rect = bounds(action);
-                    if (rect != null && !rect.isEmpty()) controls |= 1 << action.ordinal();
-                }
-                int bodyScroll = form == OverlayForm.CARD && content != null ? scrollOffset : -1;
-                if (controls != visibleControls || bodyScroll != visibleScroll || form != visibleForm || menu != visibleMenu
-                        || confirmingClose != closePrompt || subtitleActive != subtitlesRunning) {
-                    visibleControls = controls;
-                    visibleScroll = bodyScroll;
-                    visibleForm = form;
-                    visibleMenu = menu;
-                    closePrompt = confirmingClose;
-                    subtitlesRunning = subtitleActive;
-                    changed();
-                }
-            }
-
-            void changed() {
-                OverlayTouch focused = actionForId(focusedId);
-                RectF rect = focused == null ? null : bounds(focused);
-                if (focused != null && (rect == null || rect.isEmpty())) {
-                    int previous = focusedId;
-                    focusedId = NO_NODE;
-                    send(previous, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
-                }
-                sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
-            }
-
-            private RectF bounds(OverlayTouch action) {
-                return actionBounds(action);
-            }
-
-            private String label(OverlayTouch action) {
-                return actionLabel(action);
-            }
-
-            @Override
-            public AccessibilityNodeInfo createAccessibilityNodeInfo(int id) {
-                if (id == HOST_VIEW_ID) {
-                    AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(FloatingCard.this);
-                    onInitializeAccessibilityNodeInfo(info);
-                    if (form == OverlayForm.CARD || menu != OverlayMenu.NONE) {
-                        info.setClassName("android.view.ViewGroup");
-                        info.setContentDescription(confirmingClose ? "关闭小窗确认" : getContentDescription());
-                        if (!confirmingClose && menu == OverlayMenu.NONE) {
-                            info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
-                            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
-                                    AccessibilityNodeInfo.ACTION_CLICK, "收起小窗"));
-                        } else {
-                            info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
-                            info.setClickable(false);
-                        }
-                        for (OverlayTouch action : OverlayTouch.values()) {
-                            RectF rect = bounds(action);
-                            if (rect != null && !rect.isEmpty()) {
-                                info.addChild(FloatingCard.this, action.ordinal());
-                            }
-                        }
-                    }
-                    return info;
-                }
-                OverlayTouch action = actionForId(id);
-                RectF bounds = action == null ? null : bounds(action);
-                if (bounds == null || bounds.isEmpty()) {
-                    return null;
-                }
-                Rect rect = pixels(bounds);
-                AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain();
-                info.setSource(FloatingCard.this, id);
-                info.setParent(FloatingCard.this);
-                info.setPackageName(getPackageName());
-                boolean button = action != OverlayTouch.BODY;
-                info.setClassName(button ? "android.widget.Button" : "android.widget.TextView");
-                if (button) {
-                    info.setContentDescription(label(action));
-                    info.setClickable(true);
-                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
-                } else if (Build.VERSION.SDK_INT >= 34 && content != null) {
-                    info.setAccessibilityDataSensitive(true);
-                    info.setText(content.visibleText(scrollOffset));
-                } else {
-                    info.setText("结果正文");
-                }
-                if (!button && content != null && content.maxScroll() > 0) {
-                    info.setScrollable(true);
-                    if (scrollOffset > 0) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
-                    if (scrollOffset < content.maxScroll()) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
-                }
-                info.setEnabled(actionEnabled(action));
-                info.setFocusable(true);
-                info.setScreenReaderFocusable(true);
-                info.setVisibleToUser(isShown() && isAttachedToWindow());
-                info.setBoundsInParent(rect);
-                int[] location = new int[2];
-                getLocationOnScreen(location);
-                rect.offset(location[0], location[1]);
-                info.setBoundsInScreen(rect);
-                info.setAccessibilityFocused(focusedId == id);
-                info.addAction(focusedId == id ? AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
-                        : AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS);
-                return info;
-            }
-
-            @Override
-            public AccessibilityNodeInfo findFocus(int focus) {
-                return focus == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY && focusedId != NO_NODE
-                        ? createAccessibilityNodeInfo(focusedId) : null;
-            }
-
-            @Override
-            public boolean performAction(int id, int action, Bundle arguments) {
-                if (id == HOST_VIEW_ID) {
-                    if (action == AccessibilityNodeInfo.ACTION_CLICK) {
-                        if (confirmingClose || menu != OverlayMenu.NONE || transitionFrom != null) return false;
-                        cycleForm();
-                        return true;
-                    }
-                    return FloatingCard.this.performAccessibilityAction(action, arguments);
-                }
-                OverlayTouch control = actionForId(id);
-                RectF rect = control == null ? null : bounds(control);
-                if (rect == null || rect.isEmpty()) {
-                    return false;
-                }
-                if (action == AccessibilityNodeInfo.ACTION_CLICK && control != OverlayTouch.BODY && actionEnabled(control)) {
-                    send(id, AccessibilityEvent.TYPE_VIEW_CLICKED);
-                    activateTouch(control);
-                    return true;
-                }
-                if (control == OverlayTouch.BODY && (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                        || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
-                    int shift = Math.max(1, (int) rect.height());
-                    scrollToOffset(scrollOffset + (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ? shift : -shift));
-                    return true;
-                }
-                if (action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS && focusedId != id) {
-                    if (focusedId != NO_NODE) {
-                        send(focusedId, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
-                    }
-                    focusedId = id;
-                    send(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
-                    return true;
-                }
-                if (action == AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS && focusedId == id) {
-                    focusedId = NO_NODE;
-                    send(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
-                    return true;
-                }
-                return false;
-            }
-
-            boolean hover(MotionEvent event) {
-                AccessibilityManager manager = getSystemService(AccessibilityManager.class);
-                if ((form != OverlayForm.CARD && menu == OverlayMenu.NONE) || !ready || manager == null || !manager.isTouchExplorationEnabled()) {
-                    return false;
-                }
-                int id = NO_NODE;
-                if (event.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT) {
-                    for (OverlayTouch control : OverlayTouch.values()) {
-                        RectF rect = bounds(control);
-                        if (rect != null && pixels(rect).contains((int) event.getX(), (int) event.getY())) {
-                            id = control.ordinal();
-                            break;
-                        }
-                    }
-                }
-                int old = hoverId;
-                if (old != id) {
-                    hoverId = id;
-                    if (id != NO_NODE) send(id, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER);
-                    if (old != NO_NODE) send(old, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT);
-                }
-                return id != NO_NODE || old != NO_NODE;
-            }
-
-            private Rect pixels(RectF rect) {
-                float density = getResources().getDisplayMetrics().density;
-                return new Rect(Math.round(rect.left * density), Math.round(rect.top * density),
-                        Math.round(rect.right * density), Math.round(rect.bottom * density));
-            }
-
-            private OverlayTouch actionForId(int id) {
-                OverlayTouch[] controls = OverlayTouch.values();
-                return id >= 0 && id < controls.length ? controls[id] : null;
-            }
-
-            private void send(int id, int eventType) {
-                if (getParent() == null) return;
-                AccessibilityEvent event = AccessibilityEvent.obtain(eventType);
-                event.setSource(FloatingCard.this, id);
-                event.setPackageName(getPackageName());
-                event.setClassName("android.view.View");
-                event.setEnabled(true);
-                getParent().requestSendAccessibilityEvent(FloatingCard.this, event);
-            }
-        }
-
-        @Override
-        public void surfaceCreated(SurfaceHolder holder) {
-            if (overlay != this) {
-                return;
-            }
-            surfaceProtection = compatibility ? CAPTURE_SECURE
-                    : excludeFromCapture(this) ? CAPTURE_SKIPPED : CAPTURE_NONE;
-            ready = surfaceProtection != CAPTURE_NONE;
-            if (!ready) {
-                Log.w(TAG, "Skip-screenshot unavailable, refusing to show this surface");
-                post(() -> {
-                    if (overlay == this) {
-                        boolean captions = captionsOnOpen;
-                        closeOverlay();
-                        privacySessions.unsupportedSession();
-                        if (captions) {
-                            toggleSubtitles();
-                        } else {
-                            showSkipUnavailable();
-                        }
-                    }
-                });
-                return;
-            }
-            drawCard();
-            updateGestureExclusion();
-            if (captionsOnOpen) {
-                post(() -> {
-                    if (overlay == this) {
-                        if (captionsOnOpen) {
-                            captionsOnOpen = false;
-                            toggleSubtitles();
-                        }
-                    }
-                });
-            }
-            Log.i(TAG, "Drawn form=" + form + " capture=" + captureMode
-                    + " size=" + getWidth() + "x" + getHeight()
-                    + " at=" + window.x + "," + window.y);
-        }
-
-        private void reportPresentedFrame() {
-            if (overlay == this && isAttachedToWindow() && ready && captureMode == CAPTURE_NONE) {
-                captureMode = surfaceProtection;
-                updateStatus(compatibility
-                        ? "兼容小窗已开启。截图可能被系统拦截，录屏也可能出现黑块。"
-                        : "小窗已开启。截屏和录屏里不会出现它。");
-                addDiagnostic(compatibility ? "兼容小窗已开启" : "隐私小窗已开启");
-            }
-        }
-
-        @Override
-        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-            updateGestureExclusion();
-            drawCard();
-        }
-
-        @Override
-        public void surfaceDestroyed(SurfaceHolder holder) {
-            ready = false;
-            surfaceProtection = CAPTURE_NONE;
-            cancelMorph();
-            if (overlay == this && captureMode != CAPTURE_NONE) {
-                captureMode = CAPTURE_NONE;
-                updateStatus("悬浮窗已暂停显示。");
-            }
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            ready = false;
-            releaseControls();
-            super.onDetachedFromWindow();
-            if (overlay == this) {
-                resetOverlayState();
-                updateStatus("系统已关闭悬浮窗。");
-            }
-        }
-
-        private void drawCard() {
-            if (!ready) return;
-            SurfaceHolder holder = getHolder();
-            Canvas canvas = holder.lockCanvas();
-            if (canvas == null) return;
-            try {
-                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
-                int saveCount = opacityPercent < 100
-                        ? canvas.saveLayerAlpha(0, 0, canvas.getWidth(), canvas.getHeight(), Math.round(255 * opacityPercent / 100f))
-                        : canvas.save();
-                float density = getResources().getDisplayMetrics().density;
-                canvas.scale(density, density);
-                float width = canvas.getWidth() / density;
-                float height = canvas.getHeight() / density;
-                if (menu != OverlayMenu.NONE) {
-                    presentedLayout = null;
-                    drawOverlayMenu(canvas, width, height);
-                } else if (transitionFrom == null) {
-                    if (form != OverlayForm.CARD) presentedLayout = null;
-                    drawForm(canvas, form, width, height, true);
-                } else {
-                    presentedLayout = null;
-                    drawTransitionForm(canvas, transitionFrom, width, height, oldWidth / density, oldHeight / density,
-                            Math.round(255 * (1f - formProgress)), false);
-                    drawTransitionForm(canvas, form, width, height, targetWidth / density, targetHeight / density,
-                            Math.round(255 * formProgress), true);
-                }
-                canvas.restoreToCount(saveCount);
-            } finally {
-                holder.unlockCanvasAndPost(canvas);
-                reportPresentedFrame();
-                accessibility.drawn();
-            }
-        }
-
-        private void drawTransitionForm(Canvas canvas, OverlayForm shape, float width, float height,
-                float originalWidth, float originalHeight, int alpha, boolean active) {
-            if (alpha == 0) return;
-            int layer = canvas.saveLayerAlpha(0, 0, width, height, alpha);
-            canvas.scale(width / originalWidth, height / originalHeight);
-            drawForm(canvas, shape, originalWidth, originalHeight, active);
-            canvas.restoreToCount(layer);
-        }
-
-        private void drawForm(Canvas canvas, OverlayForm shape, float width, float height, boolean active) {
-            int status = statusColor();
-            if (shape == OverlayForm.BALL) {
-                drawBall(canvas, width, height, status);
-            } else if (shape == OverlayForm.PILL) {
-                drawPill(canvas, width, height, status);
-            } else {
-                CardLayout card = contentLayout != null && contentLayout.width == width && contentLayout.height == height
-                        ? contentLayout : cardLayout(width, height);
-                String message = overlayBody();
-                if (active) {
-                    updateContent(card, message);
-                    if (transitionFrom == null) presentedLayout = card;
-                    if (previousContent != null && contentAlpha < 255 && !confirmingClose) {
-                        // The outgoing text is drawn over the incoming card below.
-                        drawFloatingCard(canvas, false, card, content, scrollOffset, status, overlayTitle(), canCopy(), contentAlpha);
-                        previousContent.draw(canvas, Math.min(scrollOffset, previousContent.maxScroll()),
-                                (WINDOW_MUTED & 0x00ffffff) | ((255 - contentAlpha) << 24));
-                    } else {
-                        drawFloatingCard(canvas, confirmingClose, card, content, scrollOffset, status, overlayTitle(), canCopy(), 255);
-                    }
-                } else {
-                    OverlayText outgoing = contentLayout == card && content != null ? content : new OverlayText(message, card);
-                    drawFloatingCard(canvas, false, card, outgoing, scrollOffset, status, overlayTitle(), canCopy(), 255);
-                }
-            }
-        }
-
-        private String overlayBody() {
-            if (subtitleShown) return subtitleText.length() == 0 ? "正在听写…" : subtitleText.toString();
-            if (analysisShown) return analysisResult;
-            if (!note.trim().isEmpty()) return note;
-            return "可以从更多菜单识图、听音或开启字幕。";
-        }
-
-        private String overlayTitle() {
-            if (analysisPending) return "分析中";
-            if (analysisShown && overlayAnalysisFailed && !subtitleShown) return "分析失败";
-            if (subtitleShown) return "实时字幕";
-            if (analysisShown) return audioSource ? "听音结果" : "分析结果";
-            return compatibility ? "兼容小窗" : "隐私小窗";
-        }
-
-        private String pillLabel() {
-            if (analysisPending) return "分析中…";
-            if (analysisShown && overlayAnalysisFailed && !subtitleShown) return "分析失败";
-            if (subtitleActive) return "字幕中";
-            return compatibility ? "兼容保护" : "保护中";
-        }
-
-        private int statusColor() {
-            if (analysisPending) return ANALYZING_COLOR;
-            return analysisShown && overlayAnalysisFailed && !subtitleShown ? FAILED_COLOR : PROTECTED_COLOR;
-        }
-
-        private void updateContent(CardLayout card, String message) {
-            boolean layoutChanged = card != contentLayout;
-            if (!layoutChanged && message.equals(renderedBody)) return;
-            boolean fade = !layoutChanged && content != null && animationsEnabled() && transitionFrom == null;
-            OverlayText outgoing = content;
-            stopContentFade();
-            content = new OverlayText(message, card);
-            renderedBody = message;
-            contentLayout = card;
-            scrollOffset = subtitleShown && followLatestSubtitle ? content.maxScroll() : Math.min(scrollOffset, content.maxScroll());
-            if (!fade) return;
-            previousContent = outgoing;
-            contentAlpha = 0;
-            ValueAnimator animation = ValueAnimator.ofInt(0, 255);
-            contentFade = animation;
-            animation.setDuration(CONTENT_FADE_MS);
-            animation.setInterpolator(new android.view.animation.LinearInterpolator());
-            animation.addUpdateListener(frame -> {
-                contentAlpha = (int) frame.getAnimatedValue();
-                if (isAttachedToWindow()) drawCard();
-            });
-            animation.addListener(new AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(Animator finished) {
-                    if (contentFade == finished) {
-                        contentFade = null;
-                        previousContent = null;
-                    }
-                }
-            });
-            // Don't start a nested draw while the current buffer is locked.
-            post(() -> { if (contentFade == animation) animation.start(); });
-        }
-
-        private void stopContentFade() {
-            ValueAnimator running = contentFade;
-            contentFade = null;
-            previousContent = null;
-            contentAlpha = 255;
-            if (running != null) {
-                running.removeAllUpdateListeners();
-                running.removeAllListeners();
-                running.cancel();
-            }
-        }
-
-        private void drawBall(Canvas canvas, float width, float height, int status) {
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            float density = getResources().getDisplayMetrics().density;
-            float toLeft = window.x / density;
-            float toRight = (availableTravel().right - window.x) / density;
-            float inset = width / 2f - BALL_DIAMETER * .1f;
-            float centerX = width / 2f - inset * Math.max(0, 1 - toLeft / BALL_DIAMETER)
-                    + inset * Math.max(0, 1 - toRight / BALL_DIAMETER);
-            float centerY = height / 2f;
-            float radius = BALL_DIAMETER / 2f;
-            paint.setColor(COLOR_SURFACE);
-            paint.setShadowLayer(6, 0, 2, 0x66000000);
-            canvas.drawCircle(centerX, centerY, radius, paint);
-            paint.clearShadowLayer();
-            paint.setColor(COLOR_STROKE);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            canvas.drawCircle(centerX, centerY, radius - .5f, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(status);
-            canvas.drawCircle(centerX, centerY, 4.5f, paint);
-        }
-
-        private void drawPill(Canvas canvas, float width, float height, int status) {
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            drawSurface(canvas, paint, width, height, 20f, PALETTES[paletteIndex]);
-            paint.setColor(status);
-            canvas.drawCircle(14f, height / 2f, 4.5f, paint);
-            float size = sp(PILL_SP) / getResources().getDisplayMetrics().density;
-            drawCenteredText(canvas, paint, pillLabel(), 24f, height / 2f, size, WINDOW_INK, true, width - 43f);
-            drawCenteredText(canvas, paint, "›", width - 16f, height / 2f, size, WINDOW_MUTED, false, 14f);
-        }
-
-        private void drawOverlayMenu(Canvas canvas, float width, float height) {
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            drawSurface(canvas, paint, width, height, CARD_RADIUS, PALETTES[paletteIndex]);
-            float rowHeight = height / menuRows();
-            float font = sp(TITLE_SP) / getResources().getDisplayMetrics().density;
-            for (int row = 0; row < menuRows(); row++) {
-                OverlayTouch action = menuAction(row);
-                String label = row == 0 ? "‹  返回" : actionLabel(action);
-                if (menu == OverlayMenu.SIZES && action.name().equals(cardSize.name())) label += "  ✓";
-                drawCenteredText(canvas, paint, label, CARD_PAD, (row + .5f) * rowHeight,
-                        font, actionEnabled(action) ? WINDOW_INK : WINDOW_MUTED, row == 0, width - 2f * CARD_PAD);
-            }
-        }
-    }
-
-
-    private CardLayout cardLayout(float width, float height) {
-        return new CardLayout(width, height, getResources().getDisplayMetrics());
-    }
-
-    private static final class CardLayout {
-        final float width;
-        final float height;
-        final float headerHeight;
-        final float footerHeight;
-        final RectF closeHit;
-        final RectF body;
-        final RectF copy;
-        final RectF askAgain;
-        final RectF more;
-        final RectF cancel;
-        final RectF confirm;
-        final DisplayMetrics metrics;
-
-        CardLayout(float width, float height, DisplayMetrics metrics) {
-            this.width = width;
-            this.height = height;
-            this.metrics = metrics;
-            headerHeight = Math.max(HEAD_H, textDp(TITLE_SP, metrics) + 10);
-            footerHeight = Math.max(FOOT_H, textDp(CHIP_SP, metrics) + 8);
-            closeHit = new RectF(Math.max(0, width - TOUCH_DP), 0, width, Math.min(height, TOUCH_DP));
-            float horizontalPad = Math.min(CARD_PAD, Math.max(0, (width - 3 * TOUCH_DP) / 2));
-            float slotWidth = (width - 2 * horizontalPad) / 3;
-            float actionTop = Math.max(0, height - TOUCH_DP);
-            copy = new RectF(horizontalPad, actionTop, horizontalPad + slotWidth, height);
-            askAgain = new RectF(copy.right, actionTop, copy.right + slotWidth, height);
-            more = new RectF(askAgain.right, actionTop, width - horizontalPad, height);
-            float bodyTop = Math.min(height, headerHeight);
-            float bodyBottom = Math.max(bodyTop, height - footerHeight);
-            body = new RectF(horizontalPad, bodyTop, width - horizontalPad, bodyBottom);
-            float mid = width / 2f;
-            cancel = new RectF(horizontalPad, actionTop, mid - 4, height);
-            confirm = new RectF(mid + 4, actionTop, width - horizontalPad, height);
-        }
-    }
-
-    private static final class OverlayText {
-        private final StaticLayout layout;
-        private final RectF area;
-        private final int lastStart;
-
-        OverlayText(String content, CardLayout card) {
-            area = new RectF(card.body);
-            TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-            paint.setTextSize(textDp(BODY_SP, card.metrics));
-            layout = StaticLayout.Builder.obtain(content, 0, content.length(), paint,
-                    Math.max(1, (int) area.width()))
-                    .setIncludePad(false)
-                    .setUseLineSpacingFromFallbacks(true)
-                    .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
-                    .setLineSpacing(2f, 1f)
-                    .build();
-            int lines = layout.getLineCount();
-            lastStart = lines > 1 && endLine(lines - 2) == lines ? lines - 2 : Math.max(0, lines - 1);
-        }
-
-        int maxScroll() {
-            return layout.getLineTop(lastStart);
-        }
-
-        CharSequence visibleText(int scroll) {
-            int start = firstLine(scroll);
-            int end = endLine(start);
-            return layout.getText().subSequence(layout.getLineStart(start), layout.getLineStart(end));
-        }
-
-        void draw(Canvas canvas, int scroll, int color) {
-            int start = firstLine(scroll);
-            int end = endLine(start);
-            if (end <= start) {
-                return;
-            }
-            int startTop = layout.getLineTop(start);
-            TextPaint paint = layout.getPaint();
-            paint.setColor(color);
-            boolean more = end < layout.getLineCount();
-            int completeEnd = more ? end - 1 : end;
-            if (completeEnd > start) {
-                int saved = canvas.save();
-                canvas.clipRect(area.left, area.top, area.right,
-                        area.top + layout.getLineTop(completeEnd) - startTop);
-                canvas.translate(area.left, area.top - startTop);
-                layout.draw(canvas);
-                canvas.restoreToCount(saved);
-            }
-            if (more) {
-                int last = end - 1;
-                String line = layout.getText().subSequence(layout.getLineStart(last),
-                        layout.getLineVisibleEnd(last)).toString();
-                float available = area.width() - paint.measureText("…");
-                CharSequence shortened = TextUtils.ellipsize(line, paint, Math.max(0, available),
-                        TextUtils.TruncateAt.END);
-                String display = shortened.toString();
-                if (!display.endsWith("…")) {
-                    display += "…";
-                }
-                StaticLayout summary = StaticLayout.Builder.obtain(display, 0, display.length(), paint,
-                        layout.getWidth()).setIncludePad(false).setMaxLines(1).build();
-                int saved = canvas.save();
-                canvas.clipRect(area.left, area.top, area.right, area.bottom);
-                float baseline = area.top + layout.getLineBaseline(last) - startTop;
-                canvas.translate(area.left, baseline - summary.getLineBaseline(0));
-                summary.draw(canvas);
-                canvas.restoreToCount(saved);
-            }
-        }
-
-        private int firstLine(int scroll) {
-            return Math.min(lastStart, layout.getLineForVertical(Math.max(0, scroll)));
-        }
-
-        private int endLine(int start) {
-            int end = start;
-            int top = layout.getLineTop(start);
-            while (end < layout.getLineCount() && end - start < 2
-                    && layout.getLineTop(end + 1) - top <= area.height()) {
-                end++;
-            }
-            return end;
-        }
-    }
-
-    private void drawFloatingCard(Canvas canvas, boolean confirmingClose, CardLayout card, OverlayText content,
-            int scroll, int statusColor, String title, boolean canCopy, int contentAlpha) {
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        drawSurface(canvas, paint, card.width, card.height, roundCorners ? CARD_RADIUS : 5f, PALETTES[paletteIndex]);
-        if (confirmingClose) {
-            paint.setTextAlign(Paint.Align.CENTER);
-            float headingY = Math.min(card.headerHeight / 2f, card.cancel.top / 2f);
-            drawCenteredText(canvas, paint, "关闭小窗？", card.width / 2f, headingY,
-                    textDp(TITLE_SP, card.metrics), WINDOW_INK, true, card.width - 2 * CARD_PAD);
-            drawActionChip(canvas, card, paint, card.cancel, "取消", true);
-            drawActionChip(canvas, card, paint, card.confirm, "关闭", true);
-            return;
-        }
-        drawHeader(canvas, card, paint, statusColor, title);
-        if (content != null && contentAlpha > 0) {
-            content.draw(canvas, scroll, (WINDOW_MUTED & 0x00ffffff) | (contentAlpha << 24));
-        }
-        drawActionChip(canvas, card, paint, card.copy, "复制", canCopy);
-        drawActionChip(canvas, card, paint, card.askAgain, "再问", true);
-        drawActionChip(canvas, card, paint, card.more, "⋯", true);
-    }
-
-    private void drawHeader(Canvas canvas, CardLayout card, Paint paint, int statusColor, String title) {
-        float centerY = card.headerHeight / 2f;
-        paint.setColor(statusColor);
-        canvas.drawCircle(card.body.left + 4.5f, centerY, 4.5f, paint);
-        float titleLeft = card.body.left + 16f;
-        paint.setTextAlign(Paint.Align.LEFT);
-        drawCenteredText(canvas, paint, title, titleLeft, centerY, textDp(TITLE_SP, card.metrics),
-                WINDOW_INK, true, card.closeHit.left - titleLeft);
-        float centerX = card.closeHit.centerX();
-        paint.setColor(0x13ffffff);
-        canvas.drawCircle(centerX, centerY, 14f, paint);
-        paint.setColor(WINDOW_MUTED);
-        paint.setStrokeWidth(1.25f);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        canvas.drawLine(centerX - 4, centerY - 4, centerX + 4, centerY + 4, paint);
-        canvas.drawLine(centerX + 4, centerY - 4, centerX - 4, centerY + 4, paint);
-    }
-
-    private void drawActionChip(Canvas canvas, CardLayout card, Paint paint, RectF hit, String label,
-            boolean enabled) {
-        float bottom = card.height - 4f;
-        float height = Math.max(26f, card.footerHeight - 4f);
-        float top = bottom - height;
-        float left = hit.left + 2f;
-        float right = hit.right - 2f;
-        fill(canvas, paint, left, top, right, bottom, 9f, enabled ? 0x13ffffff : 0x08ffffff);
-        paint.setTextAlign(Paint.Align.CENTER);
-        drawCenteredText(canvas, paint, label, hit.centerX(), (top + bottom) / 2f,
-                textDp(CHIP_SP, card.metrics), enabled ? WINDOW_INK : WINDOW_MUTED, false, right - left - 4f);
-    }
-
-    private void drawSurface(Canvas canvas, Paint paint, float width, float height, float radius, int accent) {
-        float density = getResources().getDisplayMetrics().density;
-        paint.setColor(COLOR_SURFACE);
-        // The overlay canvas has already been scaled from physical pixels to dp.
-        paint.setShadowLayer(dp(12) / density, 0f, dp(4) / density, 0x66000000);
-        canvas.drawRoundRect(1, 1, width - 1, height - 4, radius, radius, paint);
-        paint.clearShadowLayer();
-        outline(canvas, paint, 1.5f, 1.5f, width - 1.5f, height - 4.5f, radius, COLOR_STROKE);
-        if (edgeHighlight) {
-            outline(canvas, paint, 2.5f, 2.5f, width - 2.5f, height - 5.5f, radius - 1,
-                    (accent & 0x00FFFFFF) | 0x14000000);
-        }
-    }
-
-    private float sp(float value) {
-        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, getResources().getDisplayMetrics());
-    }
-
-    private static float textDp(float size, DisplayMetrics metrics) {
-        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, metrics) / metrics.density;
-    }
-
-    private static float centeredBaseline(Paint paint, float centerY) {
-        return centerY - (paint.ascent() + paint.descent()) / 2;
-    }
-
-    private static void drawCenteredText(Canvas canvas, Paint paint, String text, float x, float centerY,
-            float size, int color, boolean bold, float maxWidth) {
-        paint.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        paint.setTextSize(size);
-        paint.setColor(color);
-        if (paint.measureText(text) > maxWidth) {
-            text = TextUtils.ellipsize(text, new TextPaint(paint), Math.max(0, maxWidth), TextUtils.TruncateAt.END).toString();
-        }
-        canvas.drawText(text, x, centeredBaseline(paint, centerY), paint);
     }
 
     private final class SettingIcon extends View {
@@ -3039,8 +2010,8 @@ public final class ProbeActivity extends Activity {
         @Override
         protected void onDraw(Canvas canvas) {
             canvas.scale(getWidth() / 40f, getHeight() / 40f);
-            fill(canvas, paint, 0, 0, 40, 40, 7, 0xffe7eadc);
-            outline(canvas, paint, 0.5f, 0.5f, 39.5f, 39.5f, 7, 0xffc6ceb5);
+            OverlayRenderer.fill(canvas, paint, 0, 0, 40, 40, 7, 0xffe7eadc);
+            OverlayRenderer.outline(canvas, paint, 0.5f, 0.5f, 39.5f, 39.5f, 7, 0xffc6ceb5);
             if (page == SettingsPage.PRIVACY) {
                 lock(canvas, paint, 9, 8, ACCENT);
                 return;
@@ -3072,18 +2043,6 @@ public final class ProbeActivity extends Activity {
         canvas.drawArc(new RectF(x + 6, y + 3, x + 16, y + 15), 180, 180, false, paint);
         canvas.drawRoundRect(x + 3, y + 9, x + 19, y + 22, 3, 3, paint);
         canvas.drawLine(x + 11, y + 14, x + 11, y + 17, paint);
-        paint.setStyle(Paint.Style.FILL);
-    }
-
-    private static void fill(Canvas canvas, Paint paint, float left, float top, float right, float bottom, float radius, int color) {
-        paint.setColor(color);
-        canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint);
-    }
-
-    private static void outline(Canvas canvas, Paint paint, float left, float top, float right, float bottom, float radius, int color) {
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1);
-        fill(canvas, paint, left, top, right, bottom, radius, color);
         paint.setStyle(Paint.Style.FILL);
     }
 
@@ -3303,9 +2262,14 @@ public final class ProbeActivity extends Activity {
                 JSONObject state = new JSONObject();
                 state.put("theme", preferences.getInt("theme", 1) == 1 ? "night" : "day");
                 state.put("versionName", versionName);
+                state.put("versionCode", versionCode);
+                state.put("signingFingerprintSha256", signingFingerprint);
+                CrashReports.Record crash = lastCrash;
+                state.put("crashPending", crash != null && crash.isUnread());
+                state.put("diagnosticExportStatus", diagnosticExportStatus);
                 state.put("workspace", workspace.state().optBoolean("selected"));
                 boolean overlayAllowed = Settings.canDrawOverlays(ProbeActivity.this);
-                int protection = overlayAllowed ? captureMode : CAPTURE_NONE;
+                int protection = overlayAllowed ? overlayWindow.protection() : CAPTURE_NONE;
                 state.put("windowOpen", protection != CAPTURE_NONE);
                 state.put("windowProtection", protection == CAPTURE_SKIPPED
                         ? "excluded" : protection == CAPTURE_SECURE ? "secure" : "off");
@@ -3327,6 +2291,7 @@ public final class ProbeActivity extends Activity {
                 state.put("island", preferences.getBoolean("web_island", false));
                 state.put("notifications", getSystemService(NotificationManager.class).areNotificationsEnabled());
                 state.put("background", getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
+                state.put("oemBackgroundFamily", OemBackgroundSettings.family());
                 state.put("overlayAllowed", overlayAllowed);
                 state.put("reviewingAccess", reviewingAccess);
                 AnalysisStatus analysis = webAnalysisStatus;
@@ -3335,6 +2300,8 @@ public final class ProbeActivity extends Activity {
                 state.put("analysisFailed", analysis.failed);
                 state.put("analysisIsText", analysis.textQuestion);
                 state.put("analysisResult", analysis.result);
+                state.put("analysisPartial", analysis.partial);
+                state.put("analysisRetryable", analysis.retryable);
                 state.put("historyRevision", historyRevision());
                 state.put("accountBalance", accountBalance);
                 state.put("textZoom", preferences.getInt("webTextZoom", 100));
@@ -3395,6 +2362,7 @@ public final class ProbeActivity extends Activity {
             runOnUiThread(() -> {
                 attachedDocument = null;
                 cancelAccessReview();
+                clearAnalysisRetry(true);
             });
             setConversationAccess(DEFAULT_ACCESS);
         }
@@ -3444,6 +2412,14 @@ public final class ProbeActivity extends Activity {
 
         @JavascriptInterface
         public void openSystemSettings(String screen) {
+            if ("oemStartup".equals(screen) || "oemBackground".equals(screen)) {
+                runOnUiThread(() -> {
+                    if (activityResumed && !OemBackgroundSettings.open(ProbeActivity.this, "oemStartup".equals(screen))) {
+                        updateStatus(getString(R.string.oem_settings_unavailable));
+                    }
+                });
+                return;
+            }
             if ("rootManager".equals(screen)) {
                 runOnUiThread(ProbeActivity.this::openMagisk);
                 return;
@@ -3485,6 +2461,46 @@ public final class ProbeActivity extends Activity {
             synchronized (diagnostics) {
                 return diagnostics.toString();
             }
+        }
+
+        @JavascriptInterface
+        public String getDiagnosticReport() {
+            return diagnosticReport().toString();
+        }
+
+        @JavascriptInterface
+        public void exportDiagnosticReport() {
+            runOnUiThread(ProbeActivity.this::chooseDiagnosticExport);
+        }
+
+        @JavascriptInterface
+        public void dismissCrashNotice() {
+            runOnUiThread(ProbeActivity.this::acknowledgeCrashNotice);
+        }
+
+        @JavascriptInterface
+        public String getAppUpdate() {
+            return appUpdates.snapshot();
+        }
+
+        @JavascriptInterface
+        public void checkAppUpdate() {
+            runOnUiThread(() -> { if (activityResumed) appUpdates.check(); });
+        }
+
+        @JavascriptInterface
+        public void downloadAppUpdate() {
+            runOnUiThread(() -> { if (activityResumed) appUpdates.download(); });
+        }
+
+        @JavascriptInterface
+        public void chooseAppUpdateFile() {
+            runOnUiThread(() -> { if (activityResumed) appUpdates.chooseFile(); });
+        }
+
+        @JavascriptInterface
+        public void installAppUpdate() {
+            runOnUiThread(() -> { if (activityResumed) appUpdates.install(); });
         }
 
         @JavascriptInterface
@@ -3555,6 +2571,11 @@ public final class ProbeActivity extends Activity {
         public void analyzeQuestion(String question) {
             String input = question == null ? null : question.trim();
             runOnUiThread(() -> ProbeActivity.this.analyzeScreen(input, AnalysisHistory.Source.SCREEN));
+        }
+
+        @JavascriptInterface
+        public void retryAnalysis() {
+            runOnUiThread(() -> ProbeActivity.this.retryAnalysis(false));
         }
 
         @JavascriptInterface

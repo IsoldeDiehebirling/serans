@@ -23,7 +23,7 @@ public final class RootPrivacyInstrumentation extends Instrumentation {
         if (backend == null) {
             return;
         }
-        pending = ProbeActivity.findSkipScreenshotMethod() == null ? PendingOpen.UNSUPPORTED : PendingOpen.READY;
+        pending = StrictSurfaceProtection.isSupported() ? PendingOpen.READY : PendingOpen.UNSUPPORTED;
         verifiedBackend = pending == PendingOpen.READY ? backend : null;
         Log.i("SeransPrivacySession", pending == PendingOpen.READY ? "Own privacy session ready" : "Layer exclusion unavailable");
         new Handler(Looper.getMainLooper()).post(() -> {

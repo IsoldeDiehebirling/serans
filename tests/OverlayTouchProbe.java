@@ -40,8 +40,8 @@ public final class OverlayTouchProbe extends Instrumentation {
 
     private String validateLayouts() throws ReflectiveOperationException {
         ClassLoader app = getTargetContext().getClassLoader();
-        Class<?> layout = app.loadClass("local.seransate.ProbeActivity$CardLayout");
-        Object[] actions = app.loadClass("local.seransate.ProbeActivity$OverlayTouch").getEnumConstants();
+        Class<?> layout = app.loadClass("local.seransate.OverlayRenderer$CardLayout");
+        Object[] actions = app.loadClass("local.seransate.FloatingCard$OverlayTouch").getEnumConstants();
         Constructor<?> create = layout.getDeclaredConstructor(float.class, float.class, DisplayMetrics.class);
         create.setAccessible(true);
         int checkedLayouts = 0;
@@ -75,7 +75,7 @@ public final class OverlayTouchProbe extends Instrumentation {
                 || title.measureText("分析失败") > close.left - body.left - 16f) {
             throw new AssertionError(profile + ": 200% title exceeds the available area");
         }
-        Class<?> bodyClass = app.loadClass("local.seransate.ProbeActivity$OverlayText");
+        Class<?> bodyClass = app.loadClass("local.seransate.OverlayRenderer$OverlayText");
         Constructor<?> constructor = bodyClass.getDeclaredConstructor(String.class, layout);
         constructor.setAccessible(true);
         Object contents = constructor.newInstance("雨天站台。\n行人撑伞。\nThe path turns.\n字幕末尾。", card);

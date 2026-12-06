@@ -15,19 +15,25 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.math.BigDecimal;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
+import java.net.NoRouteToHostException;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
 import javax.crypto.Cipher;
@@ -49,6 +55,13 @@ final class AnalysisProvider {
     // 音频输入上限在 Base64 编码前按原始 WAV 计算。
     private static final int MAX_AUDIO_SIZE = 8 * 1024 * 1024;
     private static final int MAX_RESPONSE_SIZE = 512 * 1024;
+    private static final int MAX_STREAM_SIZE = 8 * 1024 * 1024;
+    private static final int MAX_FORMAT_ERROR_SIZE = 16 * 1024;
+    private static final long PREVIEW_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(16);
+    private static final Pattern UNSUPPORTED_STREAM_FIELD = Pattern.compile(
+            "(?s)(?:\\b(?:stream|stream_options|streaming)\\b.{0,24}\\b(?:not support(?:ed)?|unsupported)"
+            + "|\\b(?:unsupported(?: parameter)?|unknown parameter|unrecognized request argument"
+            + "|unexpected keyword)\\b.{0,24}\\b(?:stream|stream_options)\\b)");
     private static final int MAX_CATALOG_SIZE = 2 * 1024 * 1024;
     private static final int MAX_CATALOG_MODELS = 1000;
     private static final int MAX_PROMPT_LENGTH = 8000;
@@ -189,7 +202,7 @@ final class AnalysisProvider {
             throw new RequestError("问题过长，请缩短后再试。");
         }
         String instruction = question == null ? profile.prompt + SCREEN_QUESTION_HINT : question;
-        byte[] request;
+        JSONObject request;
         try {
             request = imageRequestBody(profile, jpeg, instruction);
         } catch (JSONException ex) {
@@ -214,7 +227,7 @@ final class AnalysisProvider {
         }
 
         URL target = validate(profile);
-        byte[] body;
+        JSONObject body;
         try {
             JSONArray messages = new JSONArray();
             if (context != null && !context.trim().isEmpty()) {
@@ -224,7 +237,7 @@ final class AnalysisProvider {
                 messages.put(new JSONObject().put("role", "user").put("content", reference));
             }
             messages.put(new JSONObject().put("role", "user").put("content", question));
-            body = serializeRequestBody(profile, messages);
+            body = requestBody(profile, messages);
         } catch (JSONException ex) {
             throw new IOException("无法组装模型请求，请稍后再试。");
         }
@@ -273,7 +286,7 @@ final class AnalysisProvider {
         if (wav.length > MAX_AUDIO_SIZE) {
             throw new RequestError(tooLargeMessage);
         }
-        byte[] request;
+        JSONObject request;
         try {
             request = audioRequestBody(profile, wav, target, instruction);
         } catch (JSONException ex) {
@@ -295,7 +308,22 @@ final class AnalysisProvider {
 
     static final class RequestScope {
         private volatile boolean cancelled;
+        private volatile Consumer<String> progress;
         private HttpURLConnection connection;
+
+        void setProgress(Consumer<String> listener) {
+            progress = listener;
+        }
+
+        boolean hasProgress() {
+            return progress != null;
+        }
+
+        void publish(String answer) throws RequestError {
+            check();
+            Consumer<String> listener = progress;
+            if (listener != null) listener.accept(answer);
+        }
 
         boolean isCancelled() {
             return cancelled;
@@ -330,10 +358,19 @@ final class AnalysisProvider {
         }
     }
 
-    private static AnalysisResult request(URL target, Profile profile, byte[] body, RequestScope scope,
+    private static AnalysisResult request(URL target, Profile profile, JSONObject body, RequestScope scope,
             String question, String prompt) throws IOException {
         try {
-            return executeRequest(target, profile, body, scope, question, prompt);
+            boolean stream = scope.hasProgress();
+            byte[] encoded = encodeRequest(body, stream);
+            try {
+                return requestWithConnectRetry(target, profile, encoded, scope, question, prompt, stream);
+            } catch (UnsupportedStream rejected) {
+                // A provider explicitly rejecting a streaming-only parameter has not run the model.
+                // A timeout, partial stream, 429, or 5xx is never replayed after upload.
+                return requestWithConnectRetry(target, profile, encodeRequest(body, false),
+                        scope, question, prompt, false);
+            }
         } catch (RequestError ex) {
             scope.check();
             throw ex;
@@ -352,8 +389,28 @@ final class AnalysisProvider {
         }
     }
 
+    private static AnalysisResult requestWithConnectRetry(URL target, Profile profile, byte[] request,
+            RequestScope scope, String question, String prompt, boolean stream) throws IOException, JSONException {
+        try {
+            return executeRequest(target, profile, request, scope, question, prompt, stream);
+        } catch (BeforeUpload network) {
+            scope.check();
+            try {
+                Thread.sleep(350);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            scope.check();
+            try {
+                return executeRequest(target, profile, request, scope, question, prompt, stream);
+            } catch (BeforeUpload failedAgain) {
+                throw failedAgain.networkError;
+            }
+        }
+    }
+
     private static AnalysisResult executeRequest(URL target, Profile profile, byte[] request, RequestScope scope,
-            String question, String prompt) throws IOException, JSONException {
+            String question, String prompt, boolean stream) throws IOException, JSONException {
         scope.check();
         HttpURLConnection connection = null;
         try {
@@ -362,8 +419,18 @@ final class AnalysisProvider {
             configureConnection(connection, profile, READ_TIMEOUT_MS);
             connection.setRequestMethod("POST");
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (stream) {
+                connection.setRequestProperty("Accept", "text/event-stream, application/json");
+                connection.setRequestProperty("Accept-Encoding", "identity");
+            }
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(request.length);
+            scope.check();
+            try {
+                connection.connect();
+            } catch (UnknownHostException | NoRouteToHostException | ConnectException | SocketTimeoutException error) {
+                throw new BeforeUpload(error);
+            }
             scope.check();
             try (OutputStream output = connection.getOutputStream()) {
                 scope.check();
@@ -372,13 +439,18 @@ final class AnalysisProvider {
             int status = connection.getResponseCode();
             scope.check();
             if (status < 200 || status >= 300) {
+                if (stream && (status == 400 || status == 422) && rejectsStreaming(connection, scope)) {
+                    throw new UnsupportedStream();
+                }
                 throw new RequestError(httpError(status));
             }
             try (InputStream raw = connection.getInputStream();
                     InputStream body = decodedBody(connection, raw)) {
-                String response = readResponse(body, scope, MAX_RESPONSE_SIZE);
-                scope.check();
-                AnalysisResult result = responseResult(response, question, prompt, profile.apiKey);
+                String contentType = connection.getContentType();
+                boolean events = contentType != null
+                        && "text/event-stream".equalsIgnoreCase(contentType.split(";", 2)[0].trim());
+                AnalysisResult result = events ? streamResult(body, scope, question, prompt, profile.apiKey)
+                        : responseResult(readResponse(body, scope, MAX_RESPONSE_SIZE), question, prompt, profile.apiKey);
                 scope.check();
                 return result;
             }
@@ -665,16 +737,17 @@ final class AnalysisProvider {
                 || domain.endsWith(".maas.aliyuncs.com");
     }
 
-    private static byte[] imageRequestBody(Profile profile, byte[] jpeg, String instruction) throws JSONException {
+    private static JSONObject imageRequestBody(Profile profile, byte[] jpeg, String instruction)
+            throws JSONException {
         String imageUrl = "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP);
         JSONArray content = new JSONArray()
                 .put(new JSONObject().put("type", "text").put("text", instruction))
                 .put(new JSONObject().put("type", "image_url")
                         .put("image_url", new JSONObject().put("url", imageUrl)));
-        return requestBody(profile, content);
+        return contentRequestBody(profile, content);
     }
 
-    private static byte[] audioRequestBody(Profile profile, byte[] wav, URL target, String instruction)
+    private static JSONObject audioRequestBody(Profile profile, byte[] wav, URL target, String instruction)
             throws JSONException {
         String audio = Base64.encodeToString(wav, Base64.NO_WRAP);
         if (isDashScopeHost(target.getHost())) {
@@ -686,23 +759,60 @@ final class AnalysisProvider {
                         .put("input_audio", new JSONObject()
                                 .put("data", audio)
                                 .put("format", "wav")));
-        return requestBody(profile, content);
+        return contentRequestBody(profile, content);
     }
 
-    private static byte[] requestBody(Profile profile, Object content) throws JSONException {
+    private static JSONObject contentRequestBody(Profile profile, Object content) throws JSONException {
         JSONArray messages = new JSONArray()
                 .put(new JSONObject().put("role", "user").put("content", content));
-        return serializeRequestBody(profile, messages);
+        return requestBody(profile, messages);
     }
 
-    private static byte[] serializeRequestBody(Profile profile, JSONArray messages) throws JSONException {
-        JSONObject body = new JSONObject().put("model", profile.model)
-                .put("messages", messages).put("stream", false);
+    private static JSONObject requestBody(Profile profile, JSONArray messages) throws JSONException {
+        JSONObject body = new JSONObject().put("model", profile.model).put("messages", messages);
         if (profile.maxTokens > 0) {
             // max_tokens 为 0 时接口会视为非法值，未配置就不下发这个键。
             body.put("max_tokens", profile.maxTokens);
         }
+        return body;
+    }
+
+    private static byte[] encodeRequest(JSONObject body, boolean stream) throws JSONException {
+        body.put("stream", stream);
+        if (stream) {
+            body.put("stream_options", new JSONObject().put("include_usage", true));
+        } else {
+            body.remove("stream_options");
+        }
         return body.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static boolean rejectsStreaming(HttpURLConnection connection, RequestScope scope) throws RequestError {
+        try (InputStream raw = connection.getErrorStream()) {
+            if (raw == null) return false;
+            try (InputStream body = decodedBody(connection, raw)) {
+                JSONObject payload = new JSONObject(readResponse(body, scope, MAX_FORMAT_ERROR_SIZE));
+                JSONObject error = payload.optJSONObject("error");
+                if (error == null) error = payload;
+                String parameter = error.optString("param");
+                String code = error.optString("code").toLowerCase(Locale.ROOT);
+                String message = error.optString("message").toLowerCase(Locale.ROOT);
+                boolean identified = streamingParameter(parameter);
+                if (identified && ("unsupported_value".equals(code) || "unknown_parameter".equals(code)
+                        || "unsupported_parameter".equals(code) || "unknown_field".equals(code))) return true;
+                boolean explicitRejection = message.contains("not support")
+                        || message.contains("unsupported parameter") || message.contains("unrecognized request argument")
+                        || message.contains("unknown parameter") || message.contains("unexpected keyword");
+                return (identified && explicitRejection) || UNSUPPORTED_STREAM_FIELD.matcher(message).find();
+            }
+        } catch (IOException | JSONException unexpectedErrorBody) {
+            scope.check();
+            return false;
+        }
+    }
+
+    private static boolean streamingParameter(String name) {
+        return "stream".equals(name) || "stream_options".equals(name) || "stream_options.include_usage".equals(name);
     }
 
     private static String readResponse(InputStream response, RequestScope scope, int maxSize) throws IOException {
@@ -726,8 +836,87 @@ final class AnalysisProvider {
     private static AnalysisResult responseResult(String body, String question, String prompt, String apiKey)
             throws JSONException, RequestError {
         JSONObject payload = new JSONObject(body);
-        String answer = responseText(payload);
-        JSONObject usage = payload.optJSONObject("usage");
+        return resultWithUsage(responseText(payload), question, prompt, apiKey, payload.optJSONObject("usage"));
+    }
+
+    private static AnalysisResult streamResult(InputStream input, RequestScope scope,
+            String question, String prompt, String apiKey) throws JSONException, RequestError {
+        SseReader events = new SseReader(input, MAX_STREAM_SIZE, MAX_RESPONSE_SIZE);
+        StringBuilder answer = new StringBuilder();
+        StringBuilder refusal = new StringBuilder();
+        String previousPreview = "";
+        long lastPreview = 0;
+        JSONObject usage = null;
+        try {
+            while (true) {
+                scope.check();
+                String data = events.nextData();
+                if (data == null) throw new IOException("SSE disconnected");
+                if ("[DONE]".equals(data.trim())) break;
+                if (data.trim().isEmpty()) continue;
+                JSONObject event = new JSONObject(data);
+                if (!event.isNull("error")) throw new RequestError("模型返回了流式错误，请检查接口后重试。");
+                JSONObject counts = event.optJSONObject("usage");
+                if (counts != null && counts.length() > 0) usage = counts;
+                JSONObject delta = chosenDelta(event.optJSONArray("choices"));
+                if (delta == null) continue;
+                String part = contentText(delta.opt("content"));
+                Object rejected = delta.opt("refusal");
+                if (part.isEmpty() && !(rejected instanceof String)) continue;
+                answer.append(part);
+                if (rejected instanceof String) refusal.append((String) rejected);
+                if (answer.length() + refusal.length() > MAX_RESPONSE_SIZE) {
+                    throw new RequestError("模型返回内容过长，请缩短分析提示。");
+                }
+                long now = System.nanoTime();
+                if (scope.hasProgress() && (previousPreview.isEmpty() || now - lastPreview >= PREVIEW_INTERVAL_NANOS)) {
+                    String preview = visiblePreview(answer.length() == 0 ? refusal : answer, apiKey);
+                    if (!preview.trim().isEmpty() && !preview.equals(previousPreview)) {
+                        scope.publish(preview);
+                        previousPreview = preview;
+                        lastPreview = now;
+                    }
+                }
+            }
+        } catch (RequestError error) {
+            throw error;
+        } catch (IOException interrupted) {
+            scope.check();
+            throw new RequestError("模型输出中断，未保存不完整结果。请检查网络后重新发送。");
+        }
+        String complete = answer.toString().trim();
+        if (complete.isEmpty()) complete = refusal.toString().trim();
+        if (complete.isEmpty()) {
+            throw new RequestError("模型返回了空的分析内容，请稍后再试或更换模型。");
+        }
+        return resultWithUsage(complete, question, prompt, apiKey, usage);
+    }
+
+    private static JSONObject chosenDelta(JSONArray choices) {
+        if (choices == null) return null;
+        for (int index = 0; index < choices.length(); index++) {
+            JSONObject choice = choices.optJSONObject(index);
+            if (choice != null && choice.optInt("index", index) == 0) return choice.optJSONObject("delta");
+        }
+        return null;
+    }
+
+    private static String visiblePreview(CharSequence answer, String apiKey) {
+        String safe = withoutCredential(answer.toString(), apiKey);
+        int end = safe.length();
+        // Hold a possible key prefix until it can be shown safely or replaced as a whole.
+        for (int length = Math.min(end, apiKey.length() - 1); length > 0; length--) {
+            if (safe.regionMatches(end - length, apiKey, 0, length)) {
+                end -= length;
+                break;
+            }
+        }
+        if (end > 0 && Character.isHighSurrogate(safe.charAt(end - 1))) end--;
+        return safe.substring(0, end);
+    }
+
+    private static AnalysisResult resultWithUsage(String answer, String question, String prompt, String apiKey,
+            JSONObject usage) {
         Long inputTokens = firstTokenCount(tokenCount(usage, "prompt_tokens"), tokenCount(usage, "input_tokens"));
         Long outputTokens = firstTokenCount(tokenCount(usage, "completion_tokens"), tokenCount(usage, "output_tokens"));
         Long cachedInputTokens = null;
@@ -802,19 +991,7 @@ final class AnalysisProvider {
         if (message == null) {
             throw new RequestError("模型返回的结果缺少内容，请稍后再试或更换模型。");
         }
-        Object content = message.opt("content");
-        String result = content instanceof String ? ((String) content).trim() : "";
-        if (content instanceof JSONArray) {
-            JSONArray parts = (JSONArray) content;
-            StringBuilder text = new StringBuilder();
-            for (int index = 0; index < parts.length(); index++) {
-                JSONObject part = parts.optJSONObject(index);
-                if (part != null && "text".equals(part.optString("type")) && part.opt("text") instanceof String) {
-                    text.append(part.getString("text"));
-                }
-            }
-            result = text.toString().trim();
-        }
+        String result = contentText(message.opt("content")).trim();
         if (result.isEmpty() && message.opt("refusal") instanceof String) {
             result = message.getString("refusal").trim();
         }
@@ -822,6 +999,22 @@ final class AnalysisProvider {
             throw new RequestError("模型返回了空的分析内容，请稍后再试或更换模型。");
         }
         return result;
+    }
+
+    private static String contentText(Object content) {
+        if (content instanceof String) return (String) content;
+        if (content instanceof JSONArray) {
+            JSONArray parts = (JSONArray) content;
+            StringBuilder text = new StringBuilder();
+            for (int index = 0; index < parts.length(); index++) {
+                JSONObject part = parts.optJSONObject(index);
+                if (part != null && "text".equals(part.optString("type")) && part.opt("text") instanceof String) {
+                    text.append(part.optString("text"));
+                }
+            }
+            return text.toString();
+        }
+        return "";
     }
 
     private static String httpError(int status) {
@@ -863,5 +1056,18 @@ final class AnalysisProvider {
         RequestError(String message) {
             super(message);
         }
+    }
+
+    private static final class BeforeUpload extends IOException {
+        private static final long serialVersionUID = 1L;
+        final IOException networkError;
+        BeforeUpload(IOException error) {
+            super(error);
+            networkError = error;
+        }
+    }
+
+    private static final class UnsupportedStream extends IOException {
+        private static final long serialVersionUID = 1L;
     }
 }

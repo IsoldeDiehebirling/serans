@@ -17,11 +17,26 @@
 | `saveTheme(theme: string): void` | `night` 保存为夜间主题，其余值保存为白天主题。 |
 | `setQuality(quality: string): void` | 保存 `renderQuality` 字符串。保留 `low`、`medium`、`high` 为约定值。 |
 | `setTextZoom(zoom: int): void` | 持久化 WebView 字号比例，限制在 80% 至 200%。 |
-| `openSystemSettings(screen: string): void` | `notifications` 打开应用通知，`background` 打开电池优化，`permissions` 打开应用详情，`overlay` 打开悬浮窗权限，`rootManager` 打开 Magisk，`shizuku` 打开官方 Shizuku。Root 权限由用户在 Root 管理器授予。 |
+| `openSystemSettings(screen: string): void` | `notifications` 打开应用通知，`background` 打开电池优化，`permissions` 打开应用详情，`overlay` 打开悬浮窗权限，`oemStartup` 和 `oemBackground` 打开厂商自启动和后台弹出设置，入口不可用时打开 Android 应用详情。`rootManager` 打开 Magisk，`shizuku` 打开官方 Shizuku。Root 权限由用户在 Root 管理器授予。 |
 | `openPermissionSettings(): void` | 直接打开本应用的 Android「显示在其他应用上层」授权界面。 |
-| `getDiagnostics(): string` | 返回当前 Activity 会话的最多 24 条诊断事件，数组元素为 `{at, event}`。 |
+| `getDiagnostics(): string` | 返回当前 Activity 会话的最多 24 条诊断事件，数组元素为 `{at, code, event}`。 |
+| `getDiagnosticReport(): string` | 返回结构化诊断报告。 |
+| `exportDiagnosticReport(): void` | 打开系统文件保存器，向用户选择的位置导出一次诊断报告。导出状态通过状态快照返回。 |
+| `dismissCrashNotice(): void` | 将当前崩溃提示标为已读，保留报告以便之后导出。 |
 | `showToast(text: string): void` | 在 Android 中显示短提示。 |
 | `goBack(): void` | 请求网页执行 `__seransShowPage(0)`，即导航到小窗设置页。 |
+
+### 应用更新
+
+| 签名 | 行为 |
+| --- | --- |
+| `getAppUpdate(): string` | 返回更新快照 `{status, version, installedVersion, size, canInstall}`。`version` 为候选版本名，`installedVersion` 为当前版本名，`size` 为 GitHub 附件的字节数，未知时为 0。 |
+| `checkAppUpdate(): void` | 查询 SERANS-ATE 的最新正式 GitHub Release。结果通过网页刷新回调通知。 |
+| `downloadAppUpdate(): void` | 下载并验证已查到的 APK。通过验证后可进入安装。 |
+| `chooseAppUpdateFile(): void` | 打开 Android 文件选择器，读取并验证用户选择的 APK。 |
+| `installAppUpdate(): void` | 请求安装已通过验证的 APK。若系统还未允许本应用请求安装，则先打开相应的 Android 授权页面。Android 安装器由用户确认。 |
+
+更新状态包括 `idle`（初始）、`checking`、`current`、`available`、`downloading`、`selecting`、`verifying`、`ready`、`permission_required`、`installing`、`cancelled`、`network_error`、`no_asset`、`reading_error`、`invalid_apk` 和 `installer_error`。`canInstall` 表示已有可安装的验证包，安装权限仍由系统管理。安装包须匹配当前应用 ID 和签名证书，且版本号更高。
 
 ### 访问权限、小窗与分析
 
@@ -46,6 +61,7 @@
 | `toggleSubtitles(): void` | 请求运行 `captions` 模式。 |
 | `analyzeScreen(): void` | 对当前画面执行一次识图。分析状态和错误通过状态快照返回。 |
 | `analyzeQuestion(question: string): void` | 对当前画面执行一次识图并附带问题。 |
+| `retryAnalysis(): void` | 用户点击重试后，重新发起上一次网页流式分析。仅在流中断且状态快照显示 `analysisRetryable` 时显示入口。识图重试按当前权限重新请求画面。 |
 | `askTextQuestion(question: string): void` | 以空历史上下文执行一次文字问答。 |
 | `askWithContext(question: string, context: string): void` | 开启 Magic Context 后可附带最多 2400 个 UTF-16 代码单元的上下文。已授权的待用文档优先。处于 `web` 权限时以问题调用浏览器搜索。 |
 
@@ -85,20 +101,27 @@ Token 数值来自服务商响应，未返回的指标以 `null` 表示。按模
 | 字段 | 类型与语义 |
 | --- | --- |
 | `theme`、`textZoom`、`quality`、`versionName` | 页面主题、字号比例、保存的渲染质量设置、当前 APK 版本名。 |
+| `versionCode`、`signingFingerprintSha256` | 当前 APK 版本号和签名证书 SHA-256 指纹。 |
+| `crashPending`、`diagnosticExportStatus` | 是否有未读崩溃。导出状态为空字符串或 `choosing`、`writing`、`saved`、`failed`、`cancelled`。 |
 | `windowOpen`、`overlayAllowed`、`island` | 小窗提交首帧且仍拥有悬浮权限时，`windowOpen` 为 `true`。窗口分离、图层销毁或权限收回后转为 `false`。其余两项分别表示悬浮窗权限和胶囊入口开关。 |
 | `windowProtection`、`compatibilityWindow` | `excluded` 表示已经排除小窗图层，`secure` 为系统兼容保护，`off` 为未开启。兼容权限开关初始为 `false`，两次确认成功后才保存。 |
 | `privacyBackends`、`rootManagerAvailable` | 后端快照 `{selected, statuses, pending, sessionReady, failure}`。三个状态分别来自后端实现。失败是枚举名称，空字符串表示当前无失败。第二个字段表示可直接打开 Magisk。 |
 | `projectionActive`、`subtitleActive`、`captionPreview` | 屏幕共享状态、字幕状态、近期字幕文本。 |
-| `projectionConsentPending`、`projectionStatus`、`projectionError` | 正在等待授权时的布尔标记，独立的屏幕共享结果（空字符串、`pending`、`cancelled`、`failed`、`stopped`）及可选错误详情。 |
+| `projectionConsentPending`、`projectionStatus`、`projectionError` | 正在等待授权时的布尔标记，屏幕共享状态（空字符串、`pending`、`cancelled`、`failed`、`stopped`、`idle_released`）及可选错误详情。空闲释放后，下一次共享需要系统重新授权。 |
 | `status` | 当前操作提示或失败原因。 |
 | `access`、`reviewingAccess`、`workspace` | 本次对话权限模式、自动审核是否进行中、是否已有工作区授权。 |
 | `webSearch`、`deepSeekSearch`、`magicContext`、`reduceMotion` | 网页搜索、DeepSeek 搜索工具、上下文、减少动效开关。 |
 | `notifications`、`background` | 系统通知是否启用、应用是否排除在电池优化限制外。 |
-| `analysisRevision`、`analysisPending`、`analysisFailed`、`analysisIsText`、`analysisResult` | 分析状态。完成或取消后递增版本号，网页用它区分新结果。`analysisIsText` 区分文字问答和媒体分析。 |
+| `oemBackgroundFamily` | 用于标识厂商设置入口。厂商自启动和后台弹出授权由用户在系统设置内核对。 |
+| `analysisRevision`、`analysisPending`、`analysisFailed`、`analysisIsText`、`analysisResult`、`analysisPartial`、`analysisRetryable` | 分析状态。`analysisPartial` 为真时，`analysisResult` 是截至当前的累积文本，版本号保持原值。完成、失败或取消才递增。`analysisRetryable` 表示已中断的网页请求可由用户显式重试。`analysisIsText` 区分网页文字问答和媒体分析。小窗发起的实时内容只在小窗显示。 |
 | `historyRevision` | 本机历史或用量版本号。记录写入、删除或计数变更后更新。 |
 | `accountBalance` | `{loading, available, balances, checkedAt, error}`。金额条目为 `{currency, amount}`。 |
 | `stats` | `{blockCount, protectedMs, scanCount, lastScanAt}`。屏幕分析次数包含失败请求，时间戳为毫秒。 |
 | `settings` | `{bootStart, hideIcon, riskAlert, lowDisturb, autoStart, hideStatusInfo, roundCorners, edgeHighlight}`。其中含旧版兼容字段，写入仍以 `setSetting()` 的键名为准。 |
+
+## 诊断报告
+
+`schema` 为 1。报告包含 `app`（Android API、应用版本与签名指纹）、`overlay`（保护模式、悬浮权限、隐藏 API 状态、后端与失败代码）、最近一次 `crash` 或 `null`，以及会话 `events`。保护模式为 `off`、`excluded` 或 `secure`。崩溃条目使用固定异常类别与已知组件标识，最多八条栈帧，不含异常原文。
 
 ## 原生调用网页
 

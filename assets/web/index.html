@@ -15,6 +15,7 @@
   <script src="dsh-drawer.js" defer></script>
   <script src="dsh-history-groups.js" defer></script>
   <script src="settings-hub.js" defer></script>
+  <script src="responsible-use.js" defer></script>
   <script src="serans.js" defer></script>
 </head>
 <body data-theme="night">
@@ -74,6 +75,13 @@
     </header>
 
     <main class="main-shell" id="main">
+      <section class="panel crash-notice" id="crashNotice" hidden aria-labelledby="crashNoticeTitle">
+        <div class="panel-heading"><h2 id="crashNoticeTitle" data-en="The app closed unexpectedly">上次运行意外结束</h2></div>
+        <div class="button-row">
+          <button class="button secondary" id="crashNoticeOpen" type="button" data-en="View diagnostics">查看诊断</button>
+          <button class="button quiet" id="crashNoticeDismiss" type="button" data-en="Dismiss notice">关闭提示</button>
+        </div>
+      </section>
       <section class="page" id="page-privacy" aria-labelledby="privacyTitle" hidden>
         <div class="page-heading home-heading">
           <h1 id="privacyTitle" tabindex="-1" data-en="Privacy window">隐私小窗</h1>
@@ -150,6 +158,7 @@
         <div class="panel result-card" id="resultCard" hidden>
           <div class="panel-heading"><h2 id="resultTitle">分析结果</h2><span class="status-chip" id="resultState"></span></div>
           <p class="result-text" id="resultText" tabindex="0"></p>
+          <button type="button" class="button secondary" id="analysisRetry" data-en="Retry analysis" hidden>重试分析</button>
           <button type="button" class="row result-detail-toggle" id="resultDetailsToggle" aria-expanded="false" aria-controls="resultDetails"><span class="row-copy"><span class="row-title" data-en="Analysis details">分析详情</span></span><svg class="arrow-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
           <div id="resultDetails" hidden><div><dl class="result-details"><dt data-en="Last analysis request">上次发起分析</dt><dd id="lastScan">—</dd><dt data-en="Analysis requests">分析请求次数</dt><dd id="analysisCount">0</dd></dl></div></div>
         </div>
@@ -229,10 +238,15 @@
           <div class="field font-field"><div class="range-row"><label for="zoomSlider" data-en="Text size">文字大小</label><output id="zoomValue" for="zoomSlider">100%</output></div><input id="zoomSlider" type="range" min="80" max="200" step="5" value="100"><button class="button quiet" id="zoomReset" type="button" data-en="Restore default">恢复默认</button></div>
         </div>
         <div class="panel" id="settingsAboutPanel">
-          <div class="panel-heading"><h2 data-en="About SERANS-ATE">关于 SERANS-ATE</h2><span class="row-value" id="aboutVersion">0.20.7</span></div>
+          <div class="panel-heading"><h2 data-en="About SERANS-ATE">关于 SERANS-ATE</h2><span class="row-value" id="aboutVersion">0.20.12</span></div>
+          <dl class="diagnostic-summary">
+            <dt data-en="Signing certificate SHA-256">签名证书 SHA-256</dt><dd id="aboutFingerprint">—</dd>
+          </dl>
           <p class="field-help" data-en="Sidebar, motion, settings search, catalog parsing, and usage aggregation adapted from DSH Go.">侧栏、动效、设置搜索、模型解析和用量统计移植自 DSH Go。</p>
           <p class="field-help" data-en="Built-in wireless debugging adapts Shizuku's Apache-licensed pairing code. The external Shizuku backend uses the MIT-licensed Shizuku API.">内置无线调试改编自 Shizuku 的无线配对代码，采用 Apache 2.0 许可。外部 Shizuku 后端使用 MIT 许可的 Shizuku API。</p>
           <button type="button" class="button quiet" id="licenseOpen" data-en="Open-source notice">开源代码说明</button>
+          <p class="field-help" data-en="AGPL-3.0. Provided as is for personal use on your own device.">本项目以 AGPL-3.0 按现状提供，面向个人在自有设备上的使用。</p>
+          <button type="button" class="button quiet" id="responsibleUseOpen" data-en="Responsible use" hidden>使用边界与责任</button>
         </div>
       </section>
 
@@ -381,6 +395,7 @@
             <button class="chat-shortcut" type="button" data-home-action="search"><svg aria-hidden="true"><use href="#i-search"/></svg><span data-en="Web search">联网搜索</span></button>
           </div>
           <p class="inline-state" id="askStatus" role="status" hidden></p>
+          <button class="chat-shortcut" id="askRetry" type="button" data-en="Retry" hidden>重试</button>
           <div class="chat-input-bar">
             <button class="icon-button chat-input-tool" type="button" data-home-action="image" aria-label="屏幕识图" data-en-label="Screen analysis"><svg aria-hidden="true"><use href="#i-scan"/></svg></button>
             <textarea id="askInput" rows="1" maxlength="2000" aria-label="消息" data-en-label="Message" placeholder="给 Serans 发消息…" data-en-placeholder="Send a message to Serans…"></textarea>
@@ -494,8 +509,24 @@
       <p class="field-help" id="webSearchStatus" role="status" hidden></p>
       <div class="chat-sheet-options" id="webSearchResults"></div>
     </dialog>
+    <dialog class="sheet chat-sheet" id="appUpdateSheet" aria-labelledby="appUpdateTitle">
+      <div class="sheet-heading"><h2 id="appUpdateTitle" data-en="App updates">应用更新</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭" data-en-label="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <dl class="diagnostic-summary">
+        <dt data-en="Installed version">当前版本</dt><dd id="appUpdateInstalled">—</dd>
+        <dt id="appUpdateCandidateLabel" data-en="Update version" hidden>更新版本</dt><dd id="appUpdateCandidate" hidden></dd>
+      </dl>
+      <p class="inline-state" id="appUpdateStatus" role="status"></p>
+      <div class="button-row">
+        <button class="button primary" id="appUpdateNext" type="button" hidden></button>
+        <button class="button secondary" id="appUpdateCheck" type="button" data-en="Check for updates">检查更新</button>
+        <button class="button quiet" id="appUpdateLocal" type="button" data-en="Choose local APK">选择本地 APK</button>
+      </div>
+    </dialog>
     <dialog class="sheet chat-sheet" id="logsSheet" aria-labelledby="logsTitle">
       <div class="sheet-heading"><h2 id="logsTitle" data-en="Diagnostics">日志</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭" data-en-label="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <dl class="diagnostic-summary" id="diagnosticSummary"></dl>
+      <div class="button-row"><button class="button secondary" id="exportDiagnostics" type="button" data-en="Export diagnostics JSON">导出诊断 JSON</button></div>
+      <p class="field-help" id="diagnosticExportStatus" role="status" hidden></p>
       <ul class="local-log-list" id="logList"></ul>
     </dialog>
     <dialog class="sheet" id="deleteHistorySheet" aria-labelledby="deleteHistoryTitle">
@@ -507,6 +538,10 @@
       <div class="sheet-heading"><h2 id="closeTitle" data-en="Close the window?">关闭隐私小窗？</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭确认" data-en-label="Dismiss confirmation"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
       <p class="field-help" data-en="You can open it again from the Window tab.">你可以随时从小窗页重新打开。</p>
       <div class="button-row"><button type="button" class="button secondary" data-dismiss data-en="Cancel">取消</button><button type="button" class="button primary" id="confirmClose" data-en="Close window">关闭小窗</button></div>
+    </dialog>
+    <dialog class="sheet" id="responsibleUseSheet" aria-labelledby="responsibleUseTitle">
+      <div class="sheet-heading"><h2 id="responsibleUseTitle" data-en="Responsible use">使用边界与责任</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭" data-en-label="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <div id="responsibleUseBody"></div>
     </dialog>
     <dialog class="sheet" id="licenseSheet" aria-labelledby="licenseTitle">
       <div class="sheet-heading"><h2 id="licenseTitle" data-en="Open-source notice">开源代码说明</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭" data-en-label="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
