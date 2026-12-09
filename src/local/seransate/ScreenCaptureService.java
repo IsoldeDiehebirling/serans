@@ -23,6 +23,7 @@ import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaRecorder;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -39,15 +40,19 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 
 public final class ScreenCaptureService extends Service {
     private static final String START = "local.seransate.START_SCREEN_CAPTURE";
     private static final String STOP = "local.seransate.STOP_SCREEN_CAPTURE";
+    private static final String REQUEST_ID = "projectionRequestId";
     private static final String RESULT_CODE = "consentResultCode";
     private static final String RESULT_DATA = "consentData";
     private static final String CHANNEL_ID = "screen_analysis_session";
     private static final int NOTIFICATION_ID = 771;
-    private static final int MAX_IMAGE_EDGE = 1600;
+    static final int MAX_IMAGE_EDGE = 1600;
+    // HyperOS may return near-black RGBA pixels instead of zero for protected layers.
+    private static final int PROJECTION_BLACK_CHANNEL_LIMIT = 16;
     private static final long CAPTURE_TIMEOUT_MS = 5000;
     private static final int AUDIO_SAMPLE_RATE = 16000;
     private static final int AUDIO_CHANNELS = 1;
@@ -60,35 +65,26 @@ public final class ScreenCaptureService extends Service {
     private static final int AUDIO_MAX_SECONDS = 20;
     private static final long AUDIO_READ_GRACE_MS = 1500;
     private static final String TAG = "ScreenAudioCapture";
-    static final String OBSCURED_FRAME = "共享画面超过三分之二接近纯黑，可能被系统遮挡。可切换到内容清晰的画面后再试。";
-    private static final String NOT_ACTIVE = "请先在主界面开启屏幕分析授权。";
-    private static final String AUDIO_NO_PROJECTION = "请先在主界面授权屏幕分析。";
-    private static final String AUDIO_NO_PERMISSION = "需要麦克风权限才能听取屏幕声音。";
-    private static final String AUDIO_BUSY = "正在听取声音，请稍候。";
-    private static final String AUDIO_STOPPED = "屏幕分析授权已停止，无法继续听取声音。";
-    private static final String AUDIO_NO_SOUND = "没有取到屏幕声音，请确认设备正在播放音频。";
-    private static final String AUDIO_FAILED = "无法听取屏幕声音，请稍后重试。";
-    private static final String SUBTITLE_RUNNING = "正在持续听取声音，请先停止实时字幕。";
-    private static final String SCREEN_BUSY = "正在读取屏幕，请稍候。";
+    static final String OBSCURED_FRAME = "capture_obscured";
     private static final int SUBTITLE_MIN_SECONDS = 2;
     private static final int SUBTITLE_MAX_SECONDS = 10;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    static final LiveCaptions CAPTIONS = new LiveCaptions();
+    private static final ProjectionRequestGate REQUESTS = new ProjectionRequestGate();
     private static final CopyOnWriteArrayList<Runnable> STATE_LISTENERS = new CopyOnWriteArrayList<>();
 
     private static volatile ScreenCaptureService activeInstance;
     private static volatile String lastError;
-    private static volatile boolean lastReleaseWasIdle;
 
     private HandlerThread workerThread;
     private Handler worker;
-    private ProjectionIdleTimer idleTimer;
     private volatile boolean destroyed;
     private volatile boolean sessionActive;
     private volatile boolean ending;
-    private volatile boolean idleExpired;
     private int analysisHolds;
     private boolean projectionStopped;
     private MediaProjection projection;
+    private long requestId;
     private MediaProjection.Callback projectionCallback;
     private VirtualDisplay display;
     private ImageReader reader;
@@ -96,11 +92,10 @@ public final class ScreenCaptureService extends Service {
     private int displayWidth;
     private int displayHeight;
     private int density;
-    private final Runnable captureTimeout = () -> failPending("没有收到屏幕画面，请稍后重试。");
+    private final Runnable captureTimeout = () -> failPending(getString(R.string.capture_timeout));
     private final Object audioLock = new Object();
     private volatile AudioRecord audioRecord;
     private volatile boolean audioStopRequested;
-    private volatile String audioAbortMessage;
     private AudioCallback audioCallback;
     // 占用与检查必须在同一把锁里完成，否则两路调用会同时通过“未在录制”的判断。
     private boolean audioCapturing;
@@ -115,9 +110,13 @@ public final class ScreenCaptureService extends Service {
         void onError(String message);
     }
 
-    public interface AudioCallback {
+    enum AudioSource { PLAYBACK, MICROPHONE }
+
+    enum AudioFailure { NO_SIGNAL, RECORDER, PERMISSION, PROJECTION, BUSY, CANCELLED }
+
+    interface AudioCallback {
         void onCaptured(byte[] wav);
-        void onError(String message);
+        void onError(AudioFailure failure, String message);
     }
 
     public interface SubtitleCallback {
@@ -129,21 +128,37 @@ public final class ScreenCaptureService extends Service {
         if (consentResultCode != Activity.RESULT_OK || consentData == null) {
             throw new IllegalArgumentException("Screen capture consent was not granted");
         }
+        long id = REQUESTS.reserve();
+        if (id == 0) throw new IllegalStateException("Screen capture start or stop is already in progress");
         lastError = null;
-        lastReleaseWasIdle = false;
         Intent intent = new Intent(context, ScreenCaptureService.class).setAction(START)
+                .putExtra(REQUEST_ID, id)
                 .putExtra(RESULT_CODE, consentResultCode)
                 .putExtra(RESULT_DATA, consentData);
-        context.startForegroundService(intent);
+        try {
+            if (context.startForegroundService(intent) == null) {
+                throw new IllegalStateException("Screen capture service could not be started");
+            }
+        } catch (RuntimeException error) {
+            REQUESTS.discardUnclaimed(id);
+            throw error;
+        }
     }
 
     public static void stop(Context context) {
+        long id = REQUESTS.beginStop();
+        if (id == 0) return;
         ScreenCaptureService service = activeInstance;
-        if (service != null) {
+        if (service != null && service.requestId == id) {
             service.ending = true;
             service.sessionActive = false;
         }
-        context.stopService(new Intent(context, ScreenCaptureService.class));
+        try {
+            context.stopService(new Intent(context, ScreenCaptureService.class));
+        } finally {
+            // A delivery cancelled before onStartCommand may never get an onDestroy callback.
+            REQUESTS.discardUnclaimed(id);
+        }
     }
 
     public static boolean isActive() {
@@ -151,20 +166,24 @@ public final class ScreenCaptureService extends Service {
         return service != null && service.sessionActive && !service.destroyed;
     }
 
+    static ProjectionRequestGate.Phase phase() {
+        return REQUESTS.phase();
+    }
+
+    static boolean isTransitioning() {
+        return REQUESTS.isTransitioning();
+    }
+
     public static void cancelPendingCapture() {
         ScreenCaptureService service = activeInstance;
         if (service != null) {
-            service.worker.post(() -> service.failPending("屏幕读取已取消。"));
+            service.worker.post(() -> service.failPending(service.getString(R.string.capture_cancelled)));
             service.abortAudioCapture();
         }
     }
 
     public static String getLastError() {
         return lastError;
-    }
-
-    static boolean wasIdleRelease() {
-        return lastReleaseWasIdle;
     }
 
     static AnalysisHold holdForAnalysis() {
@@ -174,7 +193,6 @@ public final class ScreenCaptureService extends Service {
             if (!service.sessionActive || service.ending) return null;
             service.analysisHolds++;
         }
-        service.refreshIdleTimer();
         return new AnalysisHold(service);
     }
 
@@ -193,7 +211,6 @@ public final class ScreenCaptureService extends Service {
             synchronized (service.audioLock) {
                 service.analysisHolds--;
             }
-            service.refreshIdleTimer();
         }
     }
 
@@ -205,47 +222,46 @@ public final class ScreenCaptureService extends Service {
         STATE_LISTENERS.remove(listener);
     }
 
-    public static void capture(CaptureCallback callback) {
+    public static void capture(Context context, CaptureCallback callback) {
         if (callback == null) {
             return;
         }
         ScreenCaptureService service = activeInstance;
         Handler handler = service == null ? null : service.worker;
         if (handler == null || !handler.post(() -> service.requestFrame(callback))) {
-            postError(callback, NOT_ACTIVE);
+            postError(callback, context.getString(R.string.capture_not_active));
         }
     }
 
-    public static void captureAudio(int seconds, AudioCallback callback) {
-        if (callback == null) {
-            return;
-        }
+    static void captureAudio(Context context, int seconds, AudioSource source,
+            BooleanSupplier captureAllowed, AudioCallback callback) {
         ScreenCaptureService service = activeInstance;
         Handler handler = service == null ? null : service.worker;
-        if (handler == null || !handler.post(() -> service.beginAudioCapture(seconds, callback))) {
-            postAudioError(callback, AUDIO_NO_PROJECTION);
+        if (handler == null || !handler.post(() -> service.beginAudioCapture(seconds, source, captureAllowed, callback))) {
+            postAudioError(callback, AudioFailure.PROJECTION, context.getString(R.string.capture_audio_no_projection));
         }
     }
 
-    public static void startSubtitles(int chunkSeconds, SubtitleCallback callback) {
+    public static void startSubtitles(Context context, int chunkSeconds, SubtitleCallback callback) {
         if (callback == null) {
             return;
         }
         ScreenCaptureService service = activeInstance;
         Handler handler = service == null ? null : service.worker;
         if (service == null || handler == null) {
-            postSubtitleError(callback, AUDIO_NO_PROJECTION);
+            postSubtitleError(callback, context.getString(R.string.capture_audio_no_projection));
             return;
         }
         // 在这里同步占位：连点两次时第二次立刻失败，而不是等 worker 排到时才发现已在录。
         Object token = service.claimSubtitles(callback);
         if (token == null) {
-            postSubtitleError(callback, service.destroyed ? AUDIO_NO_PROJECTION : AUDIO_BUSY);
+            int message = service.destroyed ? R.string.capture_audio_no_projection : R.string.capture_audio_busy;
+            postSubtitleError(callback, context.getString(message));
             return;
         }
         if (!handler.post(() -> service.startSubtitleRecording(token, chunkSeconds))) {
             service.abandonSubtitles(token);
-            postSubtitleError(callback, AUDIO_NO_PROJECTION);
+            postSubtitleError(callback, context.getString(R.string.capture_audio_no_projection));
         }
     }
 
@@ -269,33 +285,44 @@ public final class ScreenCaptureService extends Service {
         workerThread = new HandlerThread("ScreenAnalysisCapture");
         workerThread.start();
         worker = new Handler(workerThread.getLooper());
-        idleTimer = new ProjectionIdleTimer(worker::postDelayed, worker::removeCallbacks,
-                this::projectionBusy, this::expireProjectionIfIdle);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
         if (!START.equals(action)) {
+            if (STOP.equals(action) && intent.getLongExtra(REQUEST_ID, 0) != requestId) {
+                if (requestId == 0) stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+            REQUESTS.beginStop(requestId);
             ending = true;
             sessionActive = false;
-            stopSelf(startId);
+            if (requestId == 0) stopSelf(startId);
+            else stopSelf();
             return START_NOT_STICKY;
         }
 
+        if (requestId != 0) return START_NOT_STICKY;
+        long id = intent.getLongExtra(REQUEST_ID, 0);
+        boolean claimed = REQUESTS.claim(id);
+        if (claimed) requestId = id;
         // 前台通知必须在本回调内尽快挂上，否则 startForegroundService 会超时。
         try {
             startForeground(NOTIFICATION_ID, buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } catch (RuntimeException exception) {
-            lastError = "无法启动屏幕分析，请重新授权。";
-            notifyStateChanged();
+            if (claimed) {
+                REQUESTS.beginStop(id);
+                publishInactive(getString(R.string.capture_start_failed));
+            }
             stopSelf(startId);
             return START_NOT_STICKY;
         }
 
-        // 已有可用会话时忽略重复 START；创建过程中的重复由 worker 串行消化。
-        if (destroyed || ending || sessionActive) {
+        if (!claimed) {
+            // Android can deliver an old foreground start after its request was revoked.
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
 
@@ -303,7 +330,11 @@ public final class ScreenCaptureService extends Service {
         Intent consent = Build.VERSION.SDK_INT >= 33
                 ? intent.getParcelableExtra(RESULT_DATA, Intent.class)
                 : intent.getParcelableExtra(RESULT_DATA);
-        worker.post(() -> startProjection(result, consent));
+        if (!worker.post(() -> startProjection(result, consent))) {
+            REQUESTS.beginStop(id);
+            publishInactive(getString(R.string.capture_start_failed));
+            stopSelf();
+        }
         return START_NOT_STICKY;
     }
 
@@ -330,6 +361,7 @@ public final class ScreenCaptureService extends Service {
 
     @Override
     public void onDestroy() {
+        REQUESTS.beginStop(requestId);
         destroyed = true;
         ending = true;
         sessionActive = false;
@@ -337,9 +369,13 @@ public final class ScreenCaptureService extends Service {
         final HandlerThread thread = workerThread;
         Handler handler = worker;
         Runnable cleanup = () -> {
-            releaseProjection();
-            if (thread != null) {
-                thread.quitSafely();
+            try {
+                releaseProjection();
+            } finally {
+                if (thread != null) thread.quitSafely();
+                MAIN.post(() -> {
+                    if (REQUESTS.finishCleanup(requestId)) notifyStateChanged();
+                });
             }
         };
         if (handler == null || !handler.post(cleanup)) {
@@ -349,11 +385,9 @@ public final class ScreenCaptureService extends Service {
     }
 
     private void startProjection(int result, Intent consent) {
-        if (destroyed || ending || projection != null) {
-            // 串行执行时已有投影说明这是重复 START，直接忽略，避免重复注册回调。
-            return;
-        }
+        if (!canStartProjection()) return;
         releaseProjection();
+        if (!canStartProjection()) return;
         try {
             MediaProjection next = getSystemService(MediaProjectionManager.class).getMediaProjection(result, consent);
             if (next == null) {
@@ -361,6 +395,10 @@ public final class ScreenCaptureService extends Service {
             }
             projection = next;
             projectionStopped = false;
+            if (!canStartProjection()) {
+                releaseProjection();
+                return;
+            }
             projectionCallback = new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
@@ -368,7 +406,7 @@ public final class ScreenCaptureService extends Service {
                         return;
                     }
                     projectionStopped = true;
-                    endProjection(null);
+                    endProjection(ending ? null : "preempted");
                 }
 
                 @Override
@@ -387,30 +425,34 @@ public final class ScreenCaptureService extends Service {
             displayWidth = bounds.width();
             displayHeight = bounds.height();
             density = getResources().getConfiguration().densityDpi;
-            display = projection.createVirtualDisplay("Screen analysis", displayWidth, displayHeight,
+            display = projection.createVirtualDisplay(getString(R.string.capture_channel_name), displayWidth, displayHeight,
                     density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, worker);
             if (display == null) {
                 throw new IllegalStateException("Missing virtual display");
             }
-            if (ending || destroyed) {
+            if (!canStartProjection()) {
                 releaseProjection();
                 return;
             }
             sessionActive = true;
-            refreshIdleTimer();
             MAIN.post(() -> {
-                if (!destroyed && !ending && sessionActive) {
+                if (!destroyed && !ending && sessionActive && REQUESTS.activate(requestId)) {
                     activeInstance = this;
                     lastError = null;
                     notifyStateChanged();
                 }
             });
         } catch (RuntimeException exception) {
-            endProjection("未能启用屏幕分析，请重新完成系统授权。");
+            endProjection(canStartProjection() ? getString(R.string.capture_enable_failed) : null);
         }
     }
 
+    private boolean canStartProjection() {
+        return !destroyed && !ending && REQUESTS.isStarting(requestId);
+    }
+
     private void endProjection(String error) {
+        REQUESTS.beginStop(requestId);
         ending = true;
         sessionActive = false;
         releaseProjection();
@@ -424,38 +466,12 @@ public final class ScreenCaptureService extends Service {
         });
     }
 
-    private void refreshIdleTimer() {
-        Handler handler = worker;
-        if (handler == null) return;
-        if (Looper.myLooper() != handler.getLooper()) {
-            handler.post(this::refreshIdleTimer);
-            return;
-        }
-        idleTimer.update(sessionActive && !destroyed && !ending);
-    }
-
-    private boolean projectionBusy() {
-        synchronized (audioLock) {
-            return pending != null || audioCapturing || subtitleSession != null || analysisHolds > 0;
-        }
-    }
-
-    private void expireProjectionIfIdle() {
-        synchronized (audioLock) {
-            if (destroyed || ending || !sessionActive || projectionBusy()) return;
-            idleExpired = true;
-            ending = true;
-            sessionActive = false;
-        }
-        endProjection(null);
-    }
-
     private void publishInactive(String error) {
         if (activeInstance == this) {
+            CAPTIONS.stop();
             activeInstance = null;
             sessionActive = false;
             lastError = error;
-            lastReleaseWasIdle = idleExpired;
             notifyStateChanged();
         } else if (activeInstance == null && error != null) {
             lastError = error;
@@ -478,7 +494,7 @@ public final class ScreenCaptureService extends Service {
             return;
         }
         // 尺寸变化后旧 reader 的缓冲区已不匹配，等待中的请求必须明确失败，不能静默丢掉。
-        failPending("屏幕尺寸发生变化，请重新发起分析。");
+        failPending(getString(R.string.capture_size_changed));
         closeReader();
         try {
             display.resize(width, height, nextDensity);
@@ -492,7 +508,7 @@ public final class ScreenCaptureService extends Service {
 
     private void requestFrame(CaptureCallback callback) {
         if (destroyed || !sessionActive || display == null) {
-            postError(callback, NOT_ACTIVE);
+            postError(callback, getString(R.string.capture_not_active));
             return;
         }
         String busy = audioBusyMessage();
@@ -501,19 +517,18 @@ public final class ScreenCaptureService extends Service {
             return;
         }
         if (pending != null) {
-            postError(callback, "正在读取屏幕，请稍后再试。");
+            postError(callback, getString(R.string.capture_frame_busy));
             return;
         }
         pending = callback;
-        refreshIdleTimer();
         try {
             attachReader();
         } catch (RuntimeException exception) {
-            failPending("无法读取当前屏幕。");
+            failPending(getString(R.string.capture_frame_unavailable));
             return;
         }
         if (!worker.postDelayed(captureTimeout, CAPTURE_TIMEOUT_MS)) {
-            failPending("无法读取当前屏幕。");
+            failPending(getString(R.string.capture_frame_unavailable));
         }
     }
 
@@ -536,7 +551,7 @@ public final class ScreenCaptureService extends Service {
             }
             jpeg = toJpeg(frame);
         } catch (RuntimeException exception) {
-            failPending("读取的屏幕画面无法处理。");
+            failPending(getString(R.string.capture_frame_unreadable));
             return;
         }
         if (jpeg == null) {
@@ -551,7 +566,7 @@ public final class ScreenCaptureService extends Service {
             if (activeInstance == this && sessionActive && !destroyed) {
                 callback.onCaptured(jpeg);
             } else {
-                callback.onError(NOT_ACTIVE);
+                callback.onError(getString(R.string.capture_not_active));
             }
         });
     }
@@ -578,7 +593,7 @@ public final class ScreenCaptureService extends Service {
                 colors[y * outputWidth + x] = 0xff000000 | (rgba >>> 8);
             }
         }
-        if (CaptureFrameVisibility.mostlyBlack(colors)) {
+        if (CaptureFrameVisibility.mostlyBlack(colors, PROJECTION_BLACK_CHANNEL_LIMIT)) {
             return null;
         }
         Bitmap bitmap = Bitmap.createBitmap(colors, outputWidth, outputHeight, Bitmap.Config.ARGB_8888);
@@ -598,7 +613,6 @@ public final class ScreenCaptureService extends Service {
         pending = null;
         worker.removeCallbacks(captureTimeout);
         closeReader();
-        if (callback != null) refreshIdleTimer();
         return callback;
     }
 
@@ -639,11 +653,10 @@ public final class ScreenCaptureService extends Service {
     }
 
     private void releaseProjection() {
-        if (idleTimer != null) idleTimer.update(false);
         abortAudioCapture();
         // 授权被撤销时字幕流必须自己结束；Service 销毁属于调用方主动收尾，不再回调。
-        abortSubtitleCapture(destroyed ? null : AUDIO_STOPPED);
-        failPending(NOT_ACTIVE);
+        abortSubtitleCapture(destroyed ? null : getString(R.string.capture_audio_stopped));
+        failPending(getString(R.string.capture_not_active));
         closeReader();
         VirtualDisplay endingDisplay = display;
         display = null;
@@ -683,132 +696,138 @@ public final class ScreenCaptureService extends Service {
         return manager == null ? null : manager.getMaximumWindowMetrics().getBounds();
     }
 
-    private void beginAudioCapture(int seconds, AudioCallback callback) {
-        if (destroyed || !sessionActive || projection == null) {
-            postAudioError(callback, AUDIO_NO_PROJECTION);
+    private void beginAudioCapture(int seconds, AudioSource source, BooleanSupplier captureAllowed,
+            AudioCallback callback) {
+        if (!captureAllowed.getAsBoolean()) {
+            postAudioError(callback, AudioFailure.CANCELLED, getString(R.string.analysis_cancelled));
+            return;
+        }
+        if (!canUseAudioSession() || projection == null) {
+            postAudioError(callback, AudioFailure.PROJECTION, getString(R.string.capture_audio_no_projection));
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            postAudioError(callback, AUDIO_NO_PERMISSION);
+            postAudioError(callback, AudioFailure.PERMISSION, getString(source == AudioSource.MICROPHONE
+                    ? R.string.capture_microphone_permission : R.string.capture_audio_no_permission));
             return;
         }
-        final MediaProjection source = projection;
-        final int duration = Math.max(AUDIO_MIN_SECONDS, Math.min(AUDIO_MAX_SECONDS, seconds));
         if (pending != null) {
-            postAudioError(callback, SCREEN_BUSY);
+            postAudioError(callback, AudioFailure.BUSY, getString(R.string.capture_screen_busy));
             return;
         }
+        final MediaProjection authorizedProjection = projection;
+        final int duration = Math.max(AUDIO_MIN_SECONDS, Math.min(AUDIO_MAX_SECONDS, seconds));
         String busy = null;
         synchronized (audioLock) {
             if (audioCapturing) {
-                busy = AUDIO_BUSY;
+                busy = getString(R.string.capture_audio_busy);
             } else if (subtitleSession != null) {
-                // 会话还在收尾时可能仍占着 AudioRecord，宁可让调用方稍后重试。
-                busy = subtitleStopped ? AUDIO_BUSY : SUBTITLE_RUNNING;
+                // Wait for the subtitle reader to finish releasing its recorder.
+                busy = getString(subtitleStopped ? R.string.capture_audio_busy : R.string.capture_subtitle_running);
             } else {
                 audioCapturing = true;
                 audioCallback = callback;
                 audioStopRequested = false;
-                audioAbortMessage = null;
             }
         }
         if (busy != null) {
-            postAudioError(callback, busy);
+            postAudioError(callback, AudioFailure.BUSY, busy);
             return;
         }
-        refreshIdleTimer();
-        // 一次录制最长 20 秒，占住截帧 worker 会让截屏请求排队超时，所以另起线程。
-        Thread thread = new Thread(() -> recordAudio(source, duration), "ScreenAudioCapture");
+        // Keep the frame worker available during audio capture.
+        Thread thread = new Thread(() -> recordAudio(authorizedProjection, duration, source, captureAllowed),
+                "ScreenAudioCapture");
         try {
             thread.start();
         } catch (RuntimeException exception) {
             Log.w(TAG, "Cannot start audio capture thread", exception);
-            finishAudioCapture(null, AUDIO_FAILED);
+            finishAudioCapture(null, AudioFailure.RECORDER, source, captureAllowed);
         }
     }
 
-    private void recordAudio(MediaProjection source, int seconds) {
+    private void recordAudio(MediaProjection authorizedProjection, int seconds, AudioSource source,
+            BooleanSupplier captureAllowed) {
         AudioRecord record = null;
-        ByteArrayOutputStream pcm = null;
         byte[] wav = null;
-        String error = null;
+        AudioFailure failure = null;
         int total = 0;
         long limit = 0;
         Runnable deadline = null;
         final int targetBytes = AUDIO_BYTE_RATE * seconds;
+        final boolean microphone = source == AudioSource.MICROPHONE;
         try {
+            if (!canContinueAudio(captureAllowed)) {
+                failure = AudioFailure.CANCELLED;
+                return;
+            }
             int bufferSize = playbackBufferSize();
-            record = createPlaybackRecorder(source, bufferSize);
+            record = createRecorder(authorizedProjection, bufferSize, source);
             synchronized (audioLock) {
-                if (audioStopRequested) {
-                    error = currentAudioAbortMessage();
+                // Coordinate the last eligibility check and start with abortAudioCapture.
+                if (!canContinueAudio(captureAllowed)) {
+                    failure = AudioFailure.CANCELLED;
                     return;
                 }
                 audioRecord = record;
-            }
-            if (audioStopRequested) {
-                error = currentAudioAbortMessage();
-            } else {
                 record.startRecording();
-                if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                    throw new IllegalStateException("AudioRecord did not start");
-                }
-                final AudioRecord started = record;
-                long window = seconds * 1000L + AUDIO_READ_GRACE_MS;
-                limit = SystemClock.elapsedRealtime() + window;
-                // 没有匹配播放时部分设备会一直卡在 read()，看门狗负责唤醒并保证调用方有结果。
-                deadline = () -> stopAudioRecord(started);
-                MAIN.postDelayed(deadline, window);
-                pcm = new ByteArrayOutputStream(targetBytes);
-                byte[] chunk = new byte[bufferSize];
-                while (!audioStopRequested && total < targetBytes && SystemClock.elapsedRealtime() <= limit) {
-                    int read = record.read(chunk, 0, chunk.length);
-                    if (read > 0) {
-                        int take = Math.min(read, targetBytes - total);
-                        pcm.write(chunk, 0, take);
-                        total += take;
-                    } else if (audioStopRequested || SystemClock.elapsedRealtime() >= limit) {
-                        // stop() may interrupt read() with an error code. Keep the samples already read.
-                        break;
-                    } else if (read < 0) {
-                        throw new IllegalStateException("AudioRecord read failed with " + read);
-                    } else {
-                        // 无播放时阻塞读可能反复立即返回 0，让出一点时间避免空转。
-                        SystemClock.sleep(5);
-                    }
-                }
-                if (audioStopRequested) {
-                    error = currentAudioAbortMessage();
-                } else if (total == 0) {
-                    error = AUDIO_NO_SOUND;
+            }
+            if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                throw new IllegalStateException("AudioRecord did not start");
+            }
+            final AudioRecord started = record;
+            long window = seconds * 1000L + (microphone ? 0 : AUDIO_READ_GRACE_MS);
+            limit = SystemClock.elapsedRealtime() + window;
+            // A playback recorder can remain blocked when nothing matches its capture configuration.
+            deadline = () -> stopAudioRecord(started);
+            MAIN.postDelayed(deadline, window);
+            ByteArrayOutputStream pcm = new ByteArrayOutputStream(targetBytes);
+            byte[] chunk = new byte[bufferSize];
+            while (canContinueAudio(captureAllowed) && total < targetBytes && SystemClock.elapsedRealtime() < limit) {
+                int read = record.read(chunk, 0, Math.min(chunk.length, targetBytes - total));
+                if (read > 0) {
+                    pcm.write(chunk, 0, read);
+                    total += read;
+                } else if (!canContinueAudio(captureAllowed) || SystemClock.elapsedRealtime() >= limit) {
+                    // stop() may interrupt read() after a timeout.
+                    break;
+                } else if (read < 0) {
+                    throw new IllegalStateException("AudioRecord read failed with " + read);
                 } else {
-                    byte[] samples = pcm.toByteArray();
-                    if (hasAudio(samples)) {
-                        wav = toWav(samples);
-                    } else {
-                        error = AUDIO_NO_SOUND;
-                    }
+                    SystemClock.sleep(5);
                 }
+            }
+            if (!canContinueAudio(captureAllowed)) {
+                failure = AudioFailure.CANCELLED;
+            } else {
+                byte[] samples = pcm.toByteArray();
+                if (hasAudio(samples)) wav = toWav(samples);
+                else failure = AudioFailure.NO_SIGNAL;
             }
         } catch (SecurityException exception) {
             Log.w(TAG, "Audio capture permission lost", exception);
-            error = AUDIO_NO_PERMISSION;
+            failure = AudioFailure.PERMISSION;
         } catch (RuntimeException exception) {
-            if (audioStopRequested) {
-                error = currentAudioAbortMessage();
+            if (!canContinueAudio(captureAllowed)) {
+                failure = AudioFailure.CANCELLED;
             } else if (total == 0 && limit > 0 && SystemClock.elapsedRealtime() >= limit) {
-                error = AUDIO_NO_SOUND;
+                failure = AudioFailure.NO_SIGNAL;
             } else {
                 Log.w(TAG, "Audio capture failed", exception);
-                error = AUDIO_FAILED;
+                failure = AudioFailure.RECORDER;
             }
         } finally {
-            if (deadline != null) {
-                MAIN.removeCallbacks(deadline);
-            }
+            if (deadline != null) MAIN.removeCallbacks(deadline);
             releaseAudioRecord(record);
-            finishAudioCapture(wav, error);
+            finishAudioCapture(wav, failure, source, captureAllowed);
         }
+    }
+
+    private boolean canUseAudioSession() {
+        return activeInstance == this && sessionActive && !destroyed && !ending;
+    }
+
+    private boolean canContinueAudio(BooleanSupplier captureAllowed) {
+        return !audioStopRequested && canUseAudioSession() && captureAllowed.getAsBoolean();
     }
 
     private static int playbackBufferSize() {
@@ -820,22 +839,25 @@ public final class ScreenCaptureService extends Service {
         return minimum * AUDIO_BUFFER_FACTOR;
     }
 
-    private static AudioRecord createPlaybackRecorder(MediaProjection source, int bufferSize) {
+    private static AudioRecord createRecorder(MediaProjection projection, int bufferSize, AudioSource source) {
         AudioFormat format = new AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(AUDIO_SAMPLE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .build();
-        AudioPlaybackCaptureConfiguration playback = new AudioPlaybackCaptureConfiguration.Builder(source)
-                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                .build();
-        AudioRecord record = new AudioRecord.Builder()
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(bufferSize)
-                .setAudioPlaybackCaptureConfig(playback)
-                .build();
+        AudioRecord.Builder builder = new AudioRecord.Builder().setAudioFormat(format)
+                .setBufferSizeInBytes(bufferSize);
+        if (source == AudioSource.MICROPHONE) {
+            builder.setAudioSource(MediaRecorder.AudioSource.MIC);
+        } else {
+            AudioPlaybackCaptureConfiguration playback = new AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .build();
+            builder.setAudioPlaybackCaptureConfig(playback);
+        }
+        AudioRecord record = builder.build();
         if (record.getState() != AudioRecord.STATE_INITIALIZED) {
             releaseAudioRecord(record);
             throw new IllegalStateException("AudioRecord is not initialized");
@@ -870,7 +892,6 @@ public final class ScreenCaptureService extends Service {
                 return;
             }
             audioStopRequested = true;
-            audioAbortMessage = AUDIO_STOPPED;
             record = audioRecord;
         }
         if (record != null) {
@@ -878,43 +899,45 @@ public final class ScreenCaptureService extends Service {
         }
     }
 
-    private String currentAudioAbortMessage() {
-        String message = audioAbortMessage;
-        return message == null ? AUDIO_STOPPED : message;
-    }
-
-    private void finishAudioCapture(byte[] wav, String error) {
+    private void finishAudioCapture(byte[] wav, AudioFailure failure, AudioSource source,
+            BooleanSupplier captureAllowed) {
         AudioCallback callback;
+        final AudioFailure result;
         synchronized (audioLock) {
-            if (audioStopRequested) {
-                error = currentAudioAbortMessage();
-            }
+            result = canContinueAudio(captureAllowed) ? failure : AudioFailure.CANCELLED;
             audioCapturing = false;
             audioRecord = null;
             audioStopRequested = false;
-            audioAbortMessage = null;
             callback = audioCallback;
             audioCallback = null;
         }
-        refreshIdleTimer();
-        if (callback == null) {
-            return;
-        }
-        if (error != null) {
-            postAudioError(callback, error);
-        } else {
-            MAIN.post(() -> {
-                if (activeInstance == this && sessionActive && !destroyed) {
-                    callback.onCaptured(wav);
-                } else {
-                    callback.onError(AUDIO_STOPPED);
-                }
-            });
+        if (callback == null) return;
+        MAIN.post(() -> {
+            if (!captureAllowed.getAsBoolean()) {
+                callback.onError(AudioFailure.CANCELLED, getString(R.string.analysis_cancelled));
+            } else if (!canUseAudioSession()) {
+                callback.onError(AudioFailure.CANCELLED, getString(R.string.capture_audio_stopped));
+            } else if (result == null) {
+                callback.onCaptured(wav);
+            } else {
+                callback.onError(result, getString(audioFailureMessage(result, source)));
+            }
+        });
+    }
+
+    private static int audioFailureMessage(AudioFailure failure, AudioSource source) {
+        boolean microphone = source == AudioSource.MICROPHONE;
+        switch (failure) {
+            case NO_SIGNAL: return microphone ? R.string.capture_microphone_no_sound : R.string.capture_audio_no_sound;
+            case RECORDER: return microphone ? R.string.capture_microphone_failed : R.string.capture_audio_failed;
+            case PERMISSION: return microphone ? R.string.capture_microphone_permission : R.string.capture_audio_no_permission;
+            case CANCELLED: return R.string.analysis_cancelled;
+            default: throw new IllegalArgumentException("Unexpected recording failure " + failure);
         }
     }
 
-    private static void postAudioError(AudioCallback callback, String message) {
-        MAIN.post(() -> callback.onError(message));
+    private static void postAudioError(AudioCallback callback, AudioFailure failure, String message) {
+        MAIN.post(() -> callback.onError(failure, message));
     }
 
     private static void postSubtitleError(SubtitleCallback callback, String message) {
@@ -924,10 +947,10 @@ public final class ScreenCaptureService extends Service {
     private String audioBusyMessage() {
         synchronized (audioLock) {
             if (subtitleSession != null && !subtitleStopped) {
-                return SUBTITLE_RUNNING;
+                return getString(R.string.capture_subtitle_running);
             }
             if (audioCapturing) {
-                return AUDIO_BUSY;
+                return getString(R.string.capture_audio_busy);
             }
             return null;
         }
@@ -944,7 +967,6 @@ public final class ScreenCaptureService extends Service {
             subtitleStopped = false;
             subtitleRecord = null;
         }
-        refreshIdleTimer();
         return token;
     }
 
@@ -958,7 +980,6 @@ public final class ScreenCaptureService extends Service {
             subtitleStopped = false;
             subtitleRecord = null;
         }
-        refreshIdleTimer();
     }
 
     private AudioRecord endSubtitles() {
@@ -983,15 +1004,15 @@ public final class ScreenCaptureService extends Service {
             return;
         }
         if (!sessionActive || projection == null) {
-            finishSubtitleSession(token, AUDIO_NO_PROJECTION);
+            finishSubtitleSession(token, getString(R.string.capture_audio_no_projection));
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            finishSubtitleSession(token, AUDIO_NO_PERMISSION);
+            finishSubtitleSession(token, getString(R.string.capture_audio_no_permission));
             return;
         }
         if (pending != null) {
-            finishSubtitleSession(token, SCREEN_BUSY);
+            finishSubtitleSession(token, getString(R.string.capture_screen_busy));
             return;
         }
         final MediaProjection source = projection;
@@ -1002,7 +1023,7 @@ public final class ScreenCaptureService extends Service {
             thread.start();
         } catch (RuntimeException exception) {
             Log.w(TAG, "Cannot start subtitle capture thread", exception);
-            finishSubtitleSession(token, AUDIO_FAILED);
+            finishSubtitleSession(token, getString(R.string.capture_audio_failed));
         }
     }
 
@@ -1012,7 +1033,7 @@ public final class ScreenCaptureService extends Service {
         final int chunkBytes = AUDIO_BYTE_RATE * seconds;
         try {
             int bufferSize = playbackBufferSize();
-            record = createPlaybackRecorder(source, bufferSize);
+            record = createRecorder(source, bufferSize, AudioSource.PLAYBACK);
             synchronized (audioLock) {
                 if (subtitleSession != token || subtitleStopped) {
                     return;
@@ -1045,14 +1066,14 @@ public final class ScreenCaptureService extends Service {
             }
         } catch (SecurityException exception) {
             Log.w(TAG, "Subtitle audio permission lost", exception);
-            error = subtitleStopped ? null : AUDIO_NO_PERMISSION;
+            error = subtitleStopped ? null : getString(R.string.capture_audio_no_permission);
         } catch (RuntimeException exception) {
             if (subtitleStopped || subtitleSession != token) {
                 // 停止或撤销已经决定了结果，收尾时的异常不能再顶替它去回调。
                 error = null;
             } else {
                 Log.w(TAG, "Subtitle audio capture failed", exception);
-                error = AUDIO_FAILED;
+                error = getString(R.string.capture_audio_failed);
             }
         } finally {
             synchronized (audioLock) {
@@ -1099,7 +1120,6 @@ public final class ScreenCaptureService extends Service {
             }
             subtitleCallback = null;
         }
-        refreshIdleTimer();
         if (callback != null && !destroyed) {
             postSubtitleError(callback, error);
         }
@@ -1159,19 +1179,21 @@ public final class ScreenCaptureService extends Service {
 
     private Notification buildNotification() {
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "屏幕分析",
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, getString(R.string.capture_channel_name),
                 NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, ProbeActivity.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ScreenCaptureService.class)
-                .setAction(STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Intent stopRequest = new Intent(this, ScreenCaptureService.class).setAction(STOP)
+                .setIdentifier(Long.toString(requestId))
+                .putExtra(REQUEST_ID, requestId);
+        PendingIntent stop = PendingIntent.getService(this, 1, stopRequest, PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle(getApplicationInfo().loadLabel(getPackageManager()))
-                .setContentText("可点按识图、听音，或开启实时字幕。")
+                .setContentText(getString(R.string.capture_notification_message))
                 .setContentIntent(open)
                 .setOngoing(true)
-                .addAction(new Notification.Action.Builder(null, "停止授权", stop).build())
+                .addAction(new Notification.Action.Builder(null, getString(R.string.capture_notification_stop), stop).build())
                 .build();
     }
 }

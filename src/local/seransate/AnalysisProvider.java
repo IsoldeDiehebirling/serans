@@ -141,7 +141,7 @@ final class AnalysisProvider {
                     profile.optBoolean("audioInput", false),
                     profile.optInt("maxTokens", 0));
         } catch (GeneralSecurityException | JSONException | IllegalArgumentException | IOException ex) {
-            throw new IOException("无法读取本机保存的接口配置，请重新填写并保存。");
+            throw new LocalizedFailure(R.string.provider_load_config);
         }
     }
 
@@ -171,7 +171,7 @@ final class AnalysisProvider {
                 throw new IOException();
             }
         } catch (GeneralSecurityException | JSONException | IOException ex) {
-            throw new IOException("无法加密保存接口配置，请稍后再试。");
+            throw new LocalizedFailure(R.string.provider_save_config);
         }
     }
 
@@ -187,26 +187,26 @@ final class AnalysisProvider {
             String explicitQuestion) throws IOException {
         scope.check();
         if (!profile.imageInput) {
-            throw new RequestError("当前模型没有开启图片输入。");
+            throw new LocalizedFailure(R.string.provider_image_disabled);
         }
         URL target = validate(profile);
         if (jpeg == null || jpeg.length == 0) {
-            throw new RequestError("未能获取屏幕画面。");
+            throw new LocalizedFailure(R.string.provider_no_frame);
         }
         if (jpeg.length > MAX_JPEG_SIZE) {
-            throw new RequestError("屏幕图片过大，请重新获取画面。");
+            throw new LocalizedFailure(R.string.provider_image_large);
         }
 
         String question = explicitQuestion == null || explicitQuestion.trim().isEmpty() ? null : explicitQuestion;
         if (question != null && question.length() > MAX_PROMPT_LENGTH) {
-            throw new RequestError("问题过长，请缩短后再试。");
+            throw new LocalizedFailure(R.string.provider_question_large);
         }
         String instruction = question == null ? profile.prompt + SCREEN_QUESTION_HINT : question;
         JSONObject request;
         try {
             request = imageRequestBody(profile, jpeg, instruction);
         } catch (JSONException ex) {
-            throw new IOException("无法组装模型请求，请稍后再试。");
+            throw new LocalizedFailure(R.string.provider_make_request);
         }
         AnalysisResult result = request(target, profile, request, scope, question, instruction);
         return question == null ? withRecognizedScreenQuestion(result) : result;
@@ -220,10 +220,10 @@ final class AnalysisProvider {
             throws IOException {
         scope.check();
         if (question == null || question.trim().isEmpty()) {
-            throw new RequestError("请输入问题。");
+            throw new LocalizedFailure(R.string.provider_question_empty);
         }
         if (question.length() > MAX_PROMPT_LENGTH) {
-            throw new RequestError("问题过长，请缩短后再试。");
+            throw new LocalizedFailure(R.string.provider_question_large);
         }
 
         URL target = validate(profile);
@@ -239,7 +239,7 @@ final class AnalysisProvider {
             messages.put(new JSONObject().put("role", "user").put("content", question));
             body = requestBody(profile, messages);
         } catch (JSONException ex) {
-            throw new IOException("无法组装模型请求，请稍后再试。");
+            throw new LocalizedFailure(R.string.provider_make_request);
         }
         return request(target, profile, body, scope, question, question);
     }
@@ -252,7 +252,7 @@ final class AnalysisProvider {
         String instruction = "把这段音频里的语音转写出来并翻译成简体中文，"
                 + "已经是中文的直接整理成通顺的文字。只输出结果，不要复述这段要求。\n\n"
                 + profile.prompt;
-        return requestAudio(profile, wav, scope, instruction, instruction, "声音文件过大，请缩短时长。");
+        return requestAudio(profile, wav, scope, instruction, instruction, R.string.provider_audio_large);
     }
 
     static AnalysisResult transcribeSearchResult(Profile profile, byte[] wav, RequestScope scope)
@@ -260,7 +260,7 @@ final class AnalysisProvider {
         String instruction = "从听清的语音中提取一条可以复制到搜索引擎的简短搜索词。"
                 + "保留能听清的人名、作品名和专有名词，不猜测没听清的内容，也不要输出搜索结果。"
                 + "听不清或没有可搜索的内容时，只输出“未听到可搜索的内容”。";
-        return requestAudio(profile, wav, scope, instruction, "从音频提取搜索词", "声音文件过大，请缩短时长。");
+        return requestAudio(profile, wav, scope, instruction, "从音频提取搜索词", R.string.provider_audio_large);
     }
 
     static String transcribeChunk(Profile profile, byte[] wav, String context, RequestScope scope) throws IOException {
@@ -270,27 +270,27 @@ final class AnalysisProvider {
     static AnalysisResult transcribeChunkResult(Profile profile, byte[] wav, String context,
             RequestScope scope) throws IOException {
         // The request still receives preceding subtitles as context. It does not record them in each result.
-        return requestAudio(profile, wav, scope, chunkInstruction(context), null, "这一段声音过大。");
+        return requestAudio(profile, wav, scope, chunkInstruction(context), null, R.string.provider_caption_large);
     }
 
     private static AnalysisResult requestAudio(Profile profile, byte[] wav, RequestScope scope,
-            String instruction, String recordedPrompt, String tooLargeMessage) throws IOException {
+            String instruction, String recordedPrompt, int tooLargeMessage) throws IOException {
         scope.check();
         if (!profile.audioInput) {
-            throw new RequestError("当前模型没有开启音频输入。");
+            throw new LocalizedFailure(R.string.provider_audio_disabled);
         }
         URL target = validate(profile);
         if (wav == null || wav.length == 0) {
-            throw new RequestError("没有录到声音。");
+            throw new LocalizedFailure(R.string.provider_audio_empty);
         }
         if (wav.length > MAX_AUDIO_SIZE) {
-            throw new RequestError(tooLargeMessage);
+            throw new LocalizedFailure(tooLargeMessage);
         }
         JSONObject request;
         try {
             request = audioRequestBody(profile, wav, target, instruction);
         } catch (JSONException ex) {
-            throw new IOException("无法组装模型请求，请稍后再试。");
+            throw new LocalizedFailure(R.string.provider_make_request);
         }
         return request(target, profile, request, scope, null, recordedPrompt);
     }
@@ -319,7 +319,7 @@ final class AnalysisProvider {
             return progress != null;
         }
 
-        void publish(String answer) throws RequestError {
+        void publish(String answer) throws LocalizedFailure {
             check();
             Consumer<String> listener = progress;
             if (listener != null) listener.accept(answer);
@@ -340,9 +340,9 @@ final class AnalysisProvider {
             }
         }
 
-        void check() throws RequestError {
+        void check() throws LocalizedFailure {
             if (cancelled || Thread.currentThread().isInterrupted()) {
-                throw new RequestError("请求已取消。");
+                throw new LocalizedFailure(R.string.provider_cancelled);
             }
         }
 
@@ -371,21 +371,21 @@ final class AnalysisProvider {
                 return requestWithConnectRetry(target, profile, encodeRequest(body, false),
                         scope, question, prompt, false);
             }
-        } catch (RequestError ex) {
+        } catch (LocalizedFailure ex) {
             scope.check();
             throw ex;
         } catch (SocketTimeoutException ex) {
             scope.check();
-            throw new IOException("模型请求超时，请稍后再试。");
+            throw new LocalizedFailure(R.string.provider_timeout);
         } catch (SSLException ex) {
             scope.check();
-            throw new IOException("无法验证接口的 HTTPS 连接，请检查服务地址。");
+            throw new LocalizedFailure(R.string.provider_tls_failed);
         } catch (JSONException ex) {
             scope.check();
-            throw new IOException("接口返回的格式与 Chat Completions 不兼容。");
+            throw new LocalizedFailure(R.string.provider_response_format);
         } catch (IOException | RuntimeException ex) {
             scope.check();
-            throw new IOException("无法连接模型接口，请检查网络和服务地址。");
+            throw new LocalizedFailure(R.string.provider_connection_failed);
         }
     }
 
@@ -442,7 +442,7 @@ final class AnalysisProvider {
                 if (stream && (status == 400 || status == 422) && rejectsStreaming(connection, scope)) {
                     throw new UnsupportedStream();
                 }
-                throw new RequestError(httpError(status));
+                throw httpError(status);
             }
             try (InputStream raw = connection.getInputStream();
                     InputStream body = decodedBody(connection, raw)) {
@@ -516,10 +516,10 @@ final class AnalysisProvider {
     static URL validate(Profile profile) throws IOException {
         URI uri = validateConnectionProfile(profile);
         if (profile.model.isEmpty()) {
-            throw new RequestError("请填写模型名称。");
+            throw new LocalizedFailure(R.string.provider_model_required);
         }
         if (profile.model.length() > 512 || profile.prompt.length() > MAX_PROMPT_LENGTH) {
-            throw new RequestError("接口配置过长，请缩短后再试。");
+            throw new LocalizedFailure(R.string.provider_config_large);
         }
         String path = uri.getRawPath();
         if (path.isEmpty() || "/".equals(path)) {
@@ -532,15 +532,15 @@ final class AnalysisProvider {
         return endpointUrl(uri, path);
     }
 
-    private static URI validateConnectionProfile(Profile profile) throws RequestError {
+    private static URI validateConnectionProfile(Profile profile) throws LocalizedFailure {
         if (profile.endpoint.isEmpty()) {
-            throw new RequestError("请填写接口地址。");
+            throw new LocalizedFailure(R.string.provider_url_required);
         }
         if (profile.endpoint.length() > 4096 || profile.apiKey.length() > 4096) {
-            throw new RequestError("接口配置过长，请缩短后再试。");
+            throw new LocalizedFailure(R.string.provider_config_large);
         }
         if (profile.apiKey.indexOf('\r') >= 0 || profile.apiKey.indexOf('\n') >= 0) {
-            throw new RequestError("API 密钥不能包含换行。");
+            throw new LocalizedFailure(R.string.provider_key_newline);
         }
         return parseEndpoint(profile.endpoint);
     }
@@ -549,13 +549,13 @@ final class AnalysisProvider {
         return isDashScopeHost(uri.getHost()) ? "/compatible-mode/v1" : "/v1";
     }
 
-    private static URL endpointUrl(URI uri, String path) throws RequestError {
+    private static URL endpointUrl(URI uri, String path) throws LocalizedFailure {
         try {
             String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
             return new URL(uri.getScheme().toLowerCase(Locale.ROOT) + "://"
                     + uri.getRawAuthority() + path + query);
         } catch (MalformedURLException ex) {
-            throw new RequestError("请输入有效的接口地址。");
+            throw new LocalizedFailure(R.string.provider_url_invalid);
         }
     }
 
@@ -579,10 +579,10 @@ final class AnalysisProvider {
             int status = connection.getResponseCode();
             scope.check();
             if (status == 404 || status == 405 || status == 501) {
-                throw new RequestError("该接口没有提供模型列表，可以手动填写模型名称。");
+                throw new LocalizedFailure(R.string.provider_catalog_unavailable);
             }
             if (status < 200 || status >= 300) {
-                throw new RequestError(httpError(status));
+                throw httpError(status);
             }
             try (InputStream raw = connection.getInputStream(); InputStream body = decodedBody(connection, raw)) {
                 String response = readResponse(body, scope, MAX_CATALOG_SIZE);
@@ -590,21 +590,21 @@ final class AnalysisProvider {
                 scope.check();
                 return models;
             }
-        } catch (RequestError ex) {
+        } catch (LocalizedFailure ex) {
             scope.check();
             throw ex;
         } catch (SocketTimeoutException ex) {
             scope.check();
-            throw new IOException("读取模型列表超时，请稍后再试。");
+            throw new LocalizedFailure(R.string.provider_catalog_timeout);
         } catch (SSLException ex) {
             scope.check();
-            throw new IOException("无法验证接口的 HTTPS 连接，请检查服务地址。");
+            throw new LocalizedFailure(R.string.provider_tls_failed);
         } catch (JSONException ex) {
             scope.check();
-            throw new IOException("服务返回的模型列表格式不兼容，可以手动填写模型名称。");
+            throw new LocalizedFailure(R.string.provider_catalog_format);
         } catch (IOException | RuntimeException ex) {
             scope.check();
-            throw new IOException("无法读取模型列表，请检查网络和服务地址。");
+            throw new LocalizedFailure(R.string.provider_catalog_connection);
         } finally {
             if (connection != null) {
                 scope.detach(connection);
@@ -696,28 +696,28 @@ final class AnalysisProvider {
             return saved.getScheme().equalsIgnoreCase(draft.getScheme())
                     && saved.getHost().equalsIgnoreCase(draft.getHost())
                     && effectivePort(saved) == effectivePort(draft);
-        } catch (RequestError invalidEndpoint) {
+        } catch (LocalizedFailure invalidEndpoint) {
             return false;
         }
     }
 
-    private static URI parseEndpoint(String endpoint) throws RequestError {
+    private static URI parseEndpoint(String endpoint) throws LocalizedFailure {
         URI uri;
         try {
             uri = new URI(endpoint);
         } catch (URISyntaxException ex) {
-            throw new RequestError("请输入有效的接口地址。");
+            throw new LocalizedFailure(R.string.provider_url_invalid);
         }
         String host = uri.getHost();
         if (host == null || uri.getRawUserInfo() != null || uri.getRawFragment() != null
                 || uri.getPort() == 0 || uri.getPort() > 65535) {
-            throw new RequestError("请输入有效的接口地址。");
+            throw new LocalizedFailure(R.string.provider_url_invalid);
         }
         boolean https = "https".equalsIgnoreCase(uri.getScheme());
         boolean loopbackHttp = "http".equalsIgnoreCase(uri.getScheme())
                 && ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host));
         if (!https && !loopbackHttp) {
-            throw new RequestError("接口地址需要使用 HTTPS。");
+            throw new LocalizedFailure(R.string.provider_https_required);
         }
         return uri;
     }
@@ -787,7 +787,7 @@ final class AnalysisProvider {
         return body.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static boolean rejectsStreaming(HttpURLConnection connection, RequestScope scope) throws RequestError {
+    private static boolean rejectsStreaming(HttpURLConnection connection, RequestScope scope) throws LocalizedFailure {
         try (InputStream raw = connection.getErrorStream()) {
             if (raw == null) return false;
             try (InputStream body = decodedBody(connection, raw)) {
@@ -825,8 +825,8 @@ final class AnalysisProvider {
                 break;
             }
             if (body.size() + read > maxSize) {
-                throw new RequestError(maxSize == MAX_CATALOG_SIZE ? "模型列表过大，可以手动填写模型名称。"
-                        : "模型返回内容过长，请缩短分析提示。");
+                throw new LocalizedFailure(maxSize == MAX_CATALOG_SIZE ? R.string.provider_catalog_large
+                        : R.string.provider_result_large);
             }
             body.write(chunk, 0, read);
         }
@@ -834,13 +834,13 @@ final class AnalysisProvider {
     }
 
     private static AnalysisResult responseResult(String body, String question, String prompt, String apiKey)
-            throws JSONException, RequestError {
+            throws JSONException, LocalizedFailure {
         JSONObject payload = new JSONObject(body);
         return resultWithUsage(responseText(payload), question, prompt, apiKey, payload.optJSONObject("usage"));
     }
 
     private static AnalysisResult streamResult(InputStream input, RequestScope scope,
-            String question, String prompt, String apiKey) throws JSONException, RequestError {
+            String question, String prompt, String apiKey) throws JSONException, LocalizedFailure {
         SseReader events = new SseReader(input, MAX_STREAM_SIZE, MAX_RESPONSE_SIZE);
         StringBuilder answer = new StringBuilder();
         StringBuilder refusal = new StringBuilder();
@@ -855,7 +855,7 @@ final class AnalysisProvider {
                 if ("[DONE]".equals(data.trim())) break;
                 if (data.trim().isEmpty()) continue;
                 JSONObject event = new JSONObject(data);
-                if (!event.isNull("error")) throw new RequestError("模型返回了流式错误，请检查接口后重试。");
+                if (!event.isNull("error")) throw new LocalizedFailure(R.string.provider_stream_error);
                 JSONObject counts = event.optJSONObject("usage");
                 if (counts != null && counts.length() > 0) usage = counts;
                 JSONObject delta = chosenDelta(event.optJSONArray("choices"));
@@ -866,7 +866,7 @@ final class AnalysisProvider {
                 answer.append(part);
                 if (rejected instanceof String) refusal.append((String) rejected);
                 if (answer.length() + refusal.length() > MAX_RESPONSE_SIZE) {
-                    throw new RequestError("模型返回内容过长，请缩短分析提示。");
+                    throw new LocalizedFailure(R.string.provider_result_large);
                 }
                 long now = System.nanoTime();
                 if (scope.hasProgress() && (previousPreview.isEmpty() || now - lastPreview >= PREVIEW_INTERVAL_NANOS)) {
@@ -878,16 +878,16 @@ final class AnalysisProvider {
                     }
                 }
             }
-        } catch (RequestError error) {
+        } catch (LocalizedFailure error) {
             throw error;
         } catch (IOException interrupted) {
             scope.check();
-            throw new RequestError("模型输出中断，未保存不完整结果。请检查网络后重新发送。");
+            throw new LocalizedFailure(R.string.provider_stream_interrupted);
         }
         String complete = answer.toString().trim();
         if (complete.isEmpty()) complete = refusal.toString().trim();
         if (complete.isEmpty()) {
-            throw new RequestError("模型返回了空的分析内容，请稍后再试或更换模型。");
+            throw new LocalizedFailure(R.string.provider_result_empty);
         }
         return resultWithUsage(complete, question, prompt, apiKey, usage);
     }
@@ -981,22 +981,22 @@ final class AnalysisProvider {
                 result.inputTokens, result.outputTokens, result.totalTokens, result.cachedInputTokens);
     }
 
-    private static String responseText(JSONObject payload) throws JSONException, RequestError {
+    private static String responseText(JSONObject payload) throws JSONException, LocalizedFailure {
         JSONArray choices = payload.optJSONArray("choices");
         if (choices == null || choices.length() == 0) {
-            throw new RequestError("模型没有返回分析结果，请稍后再试。");
+            throw new LocalizedFailure(R.string.provider_result_missing);
         }
         JSONObject choice = choices.optJSONObject(0);
         JSONObject message = choice == null ? null : choice.optJSONObject("message");
         if (message == null) {
-            throw new RequestError("模型返回的结果缺少内容，请稍后再试或更换模型。");
+            throw new LocalizedFailure(R.string.provider_result_incomplete);
         }
         String result = contentText(message.opt("content")).trim();
         if (result.isEmpty() && message.opt("refusal") instanceof String) {
             result = message.getString("refusal").trim();
         }
         if (result.isEmpty()) {
-            throw new RequestError("模型返回了空的分析内容，请稍后再试或更换模型。");
+            throw new LocalizedFailure(R.string.provider_result_empty);
         }
         return result;
     }
@@ -1017,45 +1017,26 @@ final class AnalysisProvider {
         return "";
     }
 
-    private static String httpError(int status) {
-        String message;
+    private static LocalizedFailure httpError(int status) {
+        int message;
         switch (status) {
-            case 400:
-                message = "接口拒绝了请求（400），请确认模型支持该输入类型。";
-                break;
+            case 400: message = R.string.provider_http_rejected; break;
             case 401:
-            case 403:
-                message = "接口认证失败（" + status + "），请检查 API 密钥和权限。";
-                break;
-            case 404:
-                message = "接口或模型不存在（404），请检查服务地址和模型名称。";
-                break;
-            case 408:
-                message = "接口处理请求超时（408），请稍后再试。";
-                break;
-            case 413:
-                message = "输入超出接口大小限制（413）。";
-                break;
-            case 429:
-                message = "接口暂时限流或配额不足（429），请稍后再试。";
-                break;
+            case 403: message = R.string.provider_http_auth; break;
+            case 404: message = R.string.provider_http_not_found; break;
+            case 408: message = R.string.provider_http_timeout; break;
+            case 413: message = R.string.provider_http_too_large; break;
+            case 429: message = R.string.provider_http_rate_limit; break;
             default:
                 if (status >= 500 && status <= 599) {
-                    message = "模型服务暂时不可用（" + status + "），请稍后再试。";
+                    message = R.string.provider_http_unavailable;
                 } else if (status >= 300 && status < 400) {
-                    message = "接口返回重定向，请填写最终的接口地址。";
+                    message = R.string.provider_http_redirect;
                 } else {
-                    message = "模型接口请求失败（" + status + "）。";
+                    message = R.string.provider_http_failed;
                 }
         }
-        return message;
-    }
-
-    private static final class RequestError extends IOException {
-        private static final long serialVersionUID = 1L;
-        RequestError(String message) {
-            super(message);
-        }
+        return new LocalizedFailure(message, status);
     }
 
     private static final class BeforeUpload extends IOException {

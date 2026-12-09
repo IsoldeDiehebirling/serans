@@ -147,6 +147,7 @@ final class OverlayRenderer {
                 canvas.restoreToCount(saved);
             }
             if (more) {
+                drawMoreHint(canvas, paint);
                 int last = end - 1;
                 String line = layout.getText().subSequence(layout.getLineStart(last),
                         layout.getLineVisibleEnd(last)).toString();
@@ -168,6 +169,25 @@ final class OverlayRenderer {
             }
         }
 
+
+        /** Small down-chevron in the body's bottom-right corner while more text waits below. */
+        private void drawMoreHint(Canvas canvas, TextPaint paint) {
+            float unit = paint.getTextSize() / BODY_SP;
+            int accent = 0xffe8a46b;
+            Paint hint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            hint.setStyle(Paint.Style.STROKE);
+            hint.setStrokeWidth(Math.max(1f, 1.5f * unit));
+            hint.setColor(accent);
+            float cx = area.right - 10f * unit;
+            float cy = area.bottom - 9f * unit;
+            float r = 5f * unit;
+            int saved = canvas.save();
+            canvas.clipRect(area);
+            canvas.drawLine(cx - r, cy - r * 0.4f, cx, cy + r * 0.6f, hint);
+            canvas.drawLine(cx, cy + r * 0.6f, cx + r, cy - r * 0.4f, hint);
+            canvas.restoreToCount(saved);
+        }
+
         private int firstLine(int scroll) {
             return Math.min(lastStart, layout.getLineForVertical(Math.max(0, scroll)));
         }
@@ -175,7 +195,10 @@ final class OverlayRenderer {
         private int endLine(int start) {
             int end = start;
             int top = layout.getLineTop(start);
-            while (end < layout.getLineCount() && end - start < 2
+            int lineCount = layout.getLineCount();
+            int lineHeight = Math.max(1, layout.getLineTop(Math.min(start + 1, lineCount)) - top);
+            int cap = Math.max(2, (int) Math.ceil(area.height() / (float) lineHeight));
+            while (end < lineCount && end - start < cap
                     && layout.getLineTop(end + 1) - top <= area.height()) {
                 end++;
             }
@@ -199,7 +222,7 @@ final class OverlayRenderer {
 
     static void drawCard(Canvas canvas, boolean confirmingClose, CardLayout card, OverlayText content,
             int scroll, int statusColor, String title, CardLabels labels, String askLabel, boolean canCopy,
-            int contentAlpha, boolean roundCorners, boolean edgeHighlight, int accent) {
+            boolean canAskAgain, int contentAlpha, boolean roundCorners, boolean edgeHighlight, int accent) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         drawSurface(canvas, paint, card.width, card.height, roundCorners ? CARD_RADIUS : 5f,
                 card.metrics, edgeHighlight, accent);
@@ -217,7 +240,7 @@ final class OverlayRenderer {
             content.draw(canvas, scroll, (WINDOW_MUTED & 0x00ffffff) | (contentAlpha << 24));
         }
         drawActionChip(canvas, card, paint, card.copy, labels.copy, canCopy);
-        drawActionChip(canvas, card, paint, card.askAgain, askLabel, true);
+        drawActionChip(canvas, card, paint, card.askAgain, askLabel, canAskAgain);
         drawActionChip(canvas, card, paint, card.more, "⋯", true);
     }
 

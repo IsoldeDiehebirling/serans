@@ -1,5 +1,7 @@
 package local.seransate;
 
+import android.content.Context;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -29,16 +31,16 @@ final class DeepSeekAccount {
         return endpoint != null && AnalysisProvider.sameEndpointOrigin(endpoint, BALANCE_URL);
     }
 
-    static JSONObject fetch(AnalysisProvider.Profile profile) {
+    static JSONObject fetch(Context context, AnalysisProvider.Profile profile) {
         if (!supports(profile.endpoint)) {
-            return error("当前服务未接入余额查询。");
+            return error(context.getString(R.string.account_balance_unsupported));
         }
         String key = profile.apiKey;
         if (key.isEmpty()) {
-            return error("请先保存 DeepSeek API 密钥。");
+            return error(context.getString(R.string.deepseek_key_required));
         }
         if (key.length() > 4096 || key.indexOf('\r') >= 0 || key.indexOf('\n') >= 0) {
-            return error("请检查保存的 DeepSeek API 密钥。");
+            return error(context.getString(R.string.deepseek_key_invalid));
         }
 
         HttpsURLConnection connection = null;
@@ -56,22 +58,22 @@ final class DeepSeekAccount {
             int status = connection.getResponseCode();
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED
                     || status == HttpURLConnection.HTTP_FORBIDDEN) {
-                return error("DeepSeek 未接受此 API 密钥，请检查设置。");
+                return error(context.getString(R.string.account_balance_key_rejected));
             }
             if (status != HttpURLConnection.HTTP_OK) {
-                return error("DeepSeek 暂时无法返回余额，请稍后重试。");
+                return error(context.getString(R.string.account_balance_unavailable));
             }
             try (InputStream input = connection.getInputStream()) {
                 return parseBalance(readBody(input));
             }
         } catch (SocketTimeoutException ex) {
-            return error("查询余额超时，请稍后重试。");
+            return error(context.getString(R.string.account_balance_timeout));
         } catch (SSLException ex) {
-            return error("无法验证 DeepSeek 余额接口的 HTTPS 连接。");
+            return error(context.getString(R.string.account_balance_tls));
         } catch (JSONException ex) {
-            return error("DeepSeek 返回的余额数据无法读取。");
+            return error(context.getString(R.string.account_balance_read_failed));
         } catch (IOException | RuntimeException ex) {
-            return error("无法连接 DeepSeek 余额接口，请检查网络后重试。");
+            return error(context.getString(R.string.account_balance_connection));
         } finally {
             if (connection != null) {
                 connection.disconnect();

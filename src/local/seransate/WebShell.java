@@ -19,7 +19,7 @@ final class WebShell {
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @SuppressWarnings("deprecation")
-    static WebView create(Context context, Object bridge, boolean night, int textZoom) {
+    static WebView create(Context context, Object bridge, boolean night, int textZoom, Runnable onFirstFrame) {
         WebView view = new WebView(context);
         view.setBackgroundColor(night ? 0xff221c17 : 0xffeee8df);
         view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
@@ -44,9 +44,20 @@ final class WebShell {
             settings.setAlgorithmicDarkeningAllowed(false);
         }
         view.setWebViewClient(new WebViewClient() {
+            private Runnable firstFrame = onFirstFrame;
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView webView, WebResourceRequest request) {
                 return !request.isForMainFrame() || !MAIN_PAGE.equals(request.getUrl().toString());
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView webView, String url) {
+                if (firstFrame != null && MAIN_PAGE.equals(url)) {
+                    Runnable callback = firstFrame;
+                    firstFrame = null;
+                    callback.run();
+                }
             }
         });
         view.addJavascriptInterface(bridge, "SeransBridge");

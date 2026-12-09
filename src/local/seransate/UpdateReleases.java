@@ -24,7 +24,8 @@ final class UpdateReleases {
     private static final long MAX_FEED_BYTES = 512L * 1024;
     private static final String REPOSITORY = "/IsoldeDiehebirling/serans";
     private static final String RELEASE_API = "/repos" + REPOSITORY + "/releases";
-    private static final String FEED = "https://api.github.com" + RELEASE_API + "/latest";
+    private static final String LATEST_RELEASE = RELEASE_API + "/latest";
+    private static final String RECENT_RELEASES_QUERY = "per_page=20";
     private static final Pattern VERSION = Pattern.compile("(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}");
     private static final Pattern SHA256 = Pattern.compile("sha256:[a-f0-9]{64}");
     private static final Pattern ASSET_PATH = Pattern.compile(Pattern.quote(RELEASE_API) + "/assets/[1-9][0-9]*");
@@ -51,20 +52,13 @@ final class UpdateReleases {
 
     static final class InvalidAssetException extends IOException {}
 
-    static Offer check(String installedVersion) throws IOException {
-        HttpURLConnection connection = connect(new URL(FEED), false);
+    static Offer check(String installedVersion, boolean testChannel) throws IOException {
+        String path = testChannel ? RELEASE_API + "?" + RECENT_RELEASES_QUERY : LATEST_RELEASE;
+        HttpURLConnection connection = connect(new URL("https://api.github.com" + path), false);
         try (InputStream input = connection.getInputStream();
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             copy(input, output, MAX_FEED_BYTES, null);
-            JSONObject release = new JSONObject(output.toString(StandardCharsets.UTF_8.name()));
-            if (release.optBoolean("draft") || release.optBoolean("prerelease")) return null;
-            String tag = release.optString("tag_name");
-            String latest = tag.startsWith("v") ? tag.substring(1) : tag;
-            if (!VERSION.matcher(installedVersion).matches() || !VERSION.matcher(latest).matches()) {
-                throw new IOException("Unrecognized release version");
-            }
-            if (compare(latest, installedVersion) <= 0) return null;
-            return findOffer(release.optJSONArray("assets"), tag, latest);
+            return select(output.toString(StandardCharsets.UTF_8.name()), installedVersion, testChannel);
         } catch (JSONException malformed) {
             throw new IOException("Unrecognized release metadata", malformed);
         } finally {
@@ -72,9 +66,56 @@ final class UpdateReleases {
         }
     }
 
+    static Offer select(String metadata, String installedVersion, boolean testChannel)
+            throws IOException, JSONException {
+        if (!VERSION.matcher(installedVersion).matches()) throw new IOException("Unrecognized installed version");
+        if (!testChannel) {
+            JSONObject release = new JSONObject(metadata);
+            if (release.optBoolean("draft") || release.optBoolean("prerelease")) return null;
+            String tag = release.optString("tag_name");
+            String version = releaseVersion(tag);
+            if (!VERSION.matcher(version).matches()) throw new IOException("Unrecognized release version");
+            if (compare(version, installedVersion) <= 0) return null;
+            return findOffer(release.optJSONArray("assets"), tag, version);
+        }
+
+        JSONArray releases = new JSONArray(metadata);
+        Offer newest = null;
+        String newestVersion = installedVersion;
+        IOException newestFailure = null;
+        for (int i = 0; i < releases.length(); i++) {
+            JSONObject release = releases.optJSONObject(i);
+            if (release == null || release.optBoolean("draft")) continue;
+            String tag = release.optString("tag_name");
+            String version = releaseVersion(tag.startsWith("x-") ? tag.substring(2) : tag);
+            if (!VERSION.matcher(version).matches()) continue;
+            int comparison = compare(version, newestVersion);
+            if (comparison < 0 || (comparison == 0 && newestFailure == null)) continue;
+            try {
+                newest = findOffer(release.optJSONArray("assets"), tag, version, "serans-ate-x-" + version + ".apk");
+                newestVersion = version;
+                newestFailure = null;
+            } catch (NoAssetException unrelatedRelease) {
+                // A release may only carry the production APK.
+            } catch (IOException invalidOffer) {
+                newestVersion = version;
+                newestFailure = invalidOffer;
+            }
+        }
+        if (newestFailure != null) throw newestFailure;
+        return newest;
+    }
+
+    private static String releaseVersion(String tag) {
+        return tag.startsWith("v") ? tag.substring(1) : tag;
+    }
+
     private static Offer findOffer(JSONArray assets, String tag, String version) throws IOException {
+        return findOffer(assets, tag, version, "serans-ate-" + version + ".apk");
+    }
+
+    private static Offer findOffer(JSONArray assets, String tag, String version, String expected) throws IOException {
         if (assets == null) throw new NoAssetException();
-        String expected = "serans-ate-" + version + ".apk";
         for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.optJSONObject(i);
             if (asset == null) continue;
@@ -168,7 +209,8 @@ final class UpdateReleases {
                 || (url.getPort() != -1 && url.getPort() != 443)) return false;
         String host = url.getHost().toLowerCase(Locale.ROOT);
         if (!asset) return "api.github.com".equals(host)
-                && (RELEASE_API + "/latest").equalsIgnoreCase(url.getPath());
+                && ((LATEST_RELEASE.equalsIgnoreCase(url.getPath()) && url.getQuery() == null)
+                || (RELEASE_API.equalsIgnoreCase(url.getPath()) && RECENT_RELEASES_QUERY.equals(url.getQuery())));
         return ("api.github.com".equals(host) && ASSET_PATH.matcher(url.getPath()).matches())
                 || ("github.com".equals(host) && url.getPath().startsWith(REPOSITORY + "/releases/download/"))
                 || "release-assets.githubusercontent.com".equals(host) || "objects.githubusercontent.com".equals(host);

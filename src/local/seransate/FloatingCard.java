@@ -3,7 +3,6 @@ package local.seransate;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
@@ -17,7 +16,6 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.InputFilter;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
@@ -34,7 +32,7 @@ import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.animation.PathInterpolator;
-import android.widget.EditText;
+import android.widget.Toast;
 
 import local.seransate.OverlayRenderer.CardLabels;
 import local.seransate.OverlayRenderer.CardLayout;
@@ -54,7 +52,7 @@ import static local.seransate.OverlayRenderer.WINDOW_MUTED;
 final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
     private static final String TAG = "FloatingCard";
     static final int CARD_WIDTH = 240;
-    private static final int BODY_H = 52;
+    private static final int BODY_H = 68;
     static final int CARD_HEIGHT = HEAD_H + BODY_H + FOOT_H;
     private static final int PILL_WIDTH = 96;
     private static final int PILL_HEIGHT = 40;
@@ -76,7 +74,7 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
     private enum CardSize {
         SMALL(220, 112, R.string.overlay_size_small),
         MEDIUM(CARD_WIDTH, CARD_HEIGHT, R.string.overlay_size_medium),
-        LARGE(280, 148, R.string.overlay_size_large);
+        LARGE(280, 184, R.string.overlay_size_large);
 
         final int width;
         final int height;
@@ -100,9 +98,7 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
         RenderState readState();
         void close();
         void act(OverlayTouch action);
-        void submitQuestion(String question, String context);
-        boolean activityResumed();
-        void questionUnavailable();
+        void openQuestion(FloatingCard card, String context);
         boolean excludeFromCapture(FloatingCard view);
         void protectionUnavailable();
         void surfaceReady(FloatingCard view);
@@ -157,6 +153,21 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
             this.canSwapContent = canSwapContent;
             this.canRetry = canRetry;
             this.streaming = streaming;
+        }
+
+        RenderState withWindowAnalysis(String answer, boolean pending, boolean failed, boolean audio, boolean partial) {
+            return new RenderState(subtitle, answer, note, opacityPercent, accent, pending, false, true, failed,
+                    subtitleActive, modelImage, modelAudio, audio, roundCorners, edgeHighlight,
+                    !pending && canStartAnalysis, !pending && !answer.isEmpty(), false, partial);
+        }
+
+        RenderState withCaptions(LiveCaptions.Snapshot captions) {
+            boolean showCaptions = subtitleShown && (captions.active || !captions.text.isEmpty());
+            return new RenderState(captions.text, analysisResult, note, opacityPercent, accent, analysisPending,
+                    showCaptions, analysisShown, overlayAnalysisFailed, captions.active, modelImage, modelAudio,
+                    audioSource, roundCorners, edgeHighlight, !analysisPending && !captions.active,
+                    !analysisPending && (captions.active || !captions.text.isEmpty() || !analysisResult.isEmpty()),
+                    canRetry, streaming);
         }
     }
 
@@ -224,6 +235,7 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
     private boolean scrolling;
     private boolean longPressed;
     private boolean downInBody;
+    private boolean reading;
     private boolean ignoreGesture;
     private float downX, downY;
     private int startX, startY, startScroll;
@@ -236,7 +248,6 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
     private String renderedBody;
     private CardLayout contentLayout;
     private int contentAlpha = 255;
-    private AlertDialog questionDialog;
     private boolean frameQueued;
     private final Runnable drawNextFrame = () -> {
         frameQueued = false;
@@ -336,7 +347,12 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
             int headerHeight = Math.max(HEAD_H, (int) Math.ceil(sp(TITLE_SP) / limits.density) + 12);
             int lineHeight = (int) Math.ceil(body.getFontSpacing());
             int minTextHeight = headerHeight + FOOT_H + lineHeight + 4;
-            height = Math.max(placement.cardSize.height, minTextHeight + lineHeight);
+            int wanted = placement.cardSize.height;
+            if (reading && content != null && content.maxScroll() > 0) {
+                int tall = Math.max(wanted, Math.round(limits.height * 0.62f));
+                wanted = Math.min(tall, limits.maxHeightFor(placement.cardSize.width));
+            }
+            height = Math.max(wanted, minTextHeight + lineHeight);
             int bodyWidth = Math.max(limits.minWidth, limits.maxWidthFor(minTextHeight));
             width = Math.min(placement.cardSize.width, bodyWidth);
             height = Math.min(height, limits.maxHeightFor(width));
@@ -351,6 +367,7 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
 
     private void morphTo(OverlayForm target) {
         if (!ready || !overlayWindow.owns(this) || form == target || transitionFrom != null) return;
+        if (target != OverlayForm.CARD) reading = false;
         cancelMorph();
         OverlayForm from = form;
         Log.d(TAG, "Privacy overlay form " + from + " to " + target);
@@ -410,7 +427,6 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
         frameQueued = false;
         cancelMorph();
         stopContentFade();
-        if (questionDialog != null) questionDialog.dismiss();
     }
 
     private boolean updateWindowLayout() {
@@ -582,9 +598,22 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
 
     private void activateTouch(OverlayTouch action) {
         state = listener.readState();
-        if (!actionEnabled(action)) return;
+        if (!actionEnabled(action)) {
+            if (action == OverlayTouch.ASK_AGAIN) {
+                Toast.makeText(getContext(), questionBusyMessage(), Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         switch (action) {
             case HEADER: performClick(); break;
+            case BODY:
+                if (content != null && content.maxScroll() > 0) {
+                    reading = !reading;
+                    setDimensions();
+                    setInitialPosition();
+                    if (updateWindowLayout()) drawCard();
+                }
+                break;
             case CLOSE:
                 if (confirmingClose) listener.close();
                 else {
@@ -601,7 +630,7 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
             case COPY: copyOverlayText(); break;
             case ASK_AGAIN:
                 if (state.canRetry) listener.act(OverlayTouch.ASK_AGAIN);
-                else showQuestionInput();
+                else listener.openQuestion(this, canCopy() ? overlayBody() : "");
                 break;
             case MORE: setMenu(OverlayMenu.ACTIONS); break;
             case BACK: setMenu(menu == OverlayMenu.SIZES ? OverlayMenu.ACTIONS : OverlayMenu.NONE); break;
@@ -738,37 +767,21 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
         announceForAccessibility(text(R.string.overlay_copied));
     }
 
-    private void showQuestionInput() {
-        if (!state.canStartAnalysis || questionDialog != null) return;
-        String context = canCopy() ? overlayBody() : "";
-        EditText input = new EditText(getContext());
-        input.setHint(R.string.overlay_question_hint);
-        input.setMaxLines(4);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
-        AlertDialog dialog = new AlertDialog.Builder(getContext()).setTitle(R.string.overlay_action_ask_again)
-                .setView(input).setNegativeButton(R.string.overlay_action_cancel, null)
-                .setPositiveButton(R.string.overlay_action_send, null).create();
-        if (dialog.getWindow() == null) return;
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        if (!listener.activityResumed()) dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-        dialog.setOnDismissListener(ignored -> { if (questionDialog == dialog) questionDialog = null; });
-        try {
-            dialog.show();
-            questionDialog = dialog;
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
-                String question = input.getText().toString().trim();
-                if (question.isEmpty()) {
-                    input.setError(text(R.string.overlay_question_required));
-                    return;
-                }
-                dialog.dismiss();
-                setMenu(OverlayMenu.NONE);
-                morphTo(OverlayForm.CARD);
-                listener.submitQuestion(question, context);
-            });
-        } catch (WindowManager.BadTokenException | SecurityException failure) {
-            listener.questionUnavailable();
+    void prepareForQuestionResult() {
+        setMenu(OverlayMenu.NONE);
+        if (ready) {
+            morphTo(OverlayForm.CARD);
+        } else if (form != OverlayForm.CARD && overlayWindow.owns(this)) {
+            form = OverlayForm.CARD;
+            updateDescription();
+            setDimensions();
+            setInitialPosition();
+            updateWindowLayout();
         }
+    }
+
+    private int questionBusyMessage() {
+        return state.subtitleActive ? R.string.overlay_question_stop_subtitles : R.string.overlay_question_wait;
     }
 
     @Override public AccessibilityNodeProvider getAccessibilityNodeProvider() { return accessibility; }
@@ -1110,19 +1123,19 @@ final class FloatingCard extends SurfaceView implements SurfaceHolder.Callback {
                 if (previousContent != null && contentAlpha < 255 && !confirmingClose) {
                     // The outgoing text is drawn over the incoming card below.
                     OverlayRenderer.drawCard(canvas, false, card, content, scrollOffset, status, title,
-                            cardLabels, askLabel, copy, contentAlpha,
+                            cardLabels, askLabel, copy, state.canStartAnalysis, contentAlpha,
                                     state.roundCorners, state.edgeHighlight, state.accent);
                     previousContent.draw(canvas, Math.min(scrollOffset, previousContent.maxScroll()),
                             (WINDOW_MUTED & 0x00ffffff) | ((255 - contentAlpha) << 24));
                 } else {
                     OverlayRenderer.drawCard(canvas, confirmingClose, card, content, scrollOffset, status, title,
-                            cardLabels, askLabel, copy, 255,
+                            cardLabels, askLabel, copy, state.canStartAnalysis, 255,
                                     state.roundCorners, state.edgeHighlight, state.accent);
                 }
             } else {
                 OverlayText outgoing = contentLayout == card && content != null ? content : new OverlayText(message, card);
                 OverlayRenderer.drawCard(canvas, false, card, outgoing, scrollOffset, status, title,
-                        cardLabels, askLabel, copy, 255,
+                        cardLabels, askLabel, copy, state.canStartAnalysis, 255,
                                 state.roundCorners, state.edgeHighlight, state.accent);
             }
         }

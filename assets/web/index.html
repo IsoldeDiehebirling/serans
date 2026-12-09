@@ -85,7 +85,7 @@
       <section class="page" id="page-privacy" aria-labelledby="privacyTitle" hidden>
         <div class="page-heading home-heading">
           <h1 id="privacyTitle" tabindex="-1" data-en="Privacy window">隐私小窗</h1>
-          <p data-en="Open the floating window here. To analyze your screen or playback audio, grant screen sharing separately.">在这里打开小窗。要分析画面或播放声音，请另行授权屏幕共享。</p>
+          <p data-en="Choose how to read the screen and authorize audio capture in Screen analysis.">在「屏幕分析」中选择画面采集方式并授权音频采集。</p>
         </div>
         <section class="panel privacy-backend-notice" id="privacyBackendNotice" aria-labelledby="privacyBackendNoticeTitle">
           <div class="panel-heading"><h2 id="privacyBackendNoticeTitle" data-en="Strict window backend">严格小窗后端</h2></div>
@@ -145,15 +145,43 @@
           <p data-en="Send the current frame to the model you configure.">将当前画面发送到你配置的模型。</p>
         </div>
         <div class="panel">
-          <div class="panel-heading"><h2 data-en="Current screen">当前画面</h2><span class="status-chip" id="projectionState">未授权</span></div>
-          <p class="field-help" data-en="Screen analysis, audio search, and captions use Android screen sharing. Tap Allow screen sharing when you are ready.">识图、听音搜索和字幕需要 Android 屏幕共享。准备好后，点「授权屏幕共享」。</p>
+          <div class="panel-heading"><h2 data-en="Current screen">当前画面</h2></div>
+          <div class="field">
+            <label for="screenCaptureBackend" data-en="Screen capture method">屏幕采集方式</label>
+            <select id="screenCaptureBackend" aria-describedby="screenCaptureBackendHelp">
+              <option value="projection" data-en="Android screen sharing (MediaProjection)">Android 屏幕共享（MediaProjection）</option>
+              <option value="root" data-en="Root screen capture">Root 屏幕采集</option>
+            </select>
+            <p class="field-help" id="screenCaptureBackendHelp">默认方式，使用 Android 的屏幕共享会话读取画面。</p>
+          </div>
+          <section class="field screen-root-controls" id="screenRootControls" aria-labelledby="screenRootTitle" hidden>
+            <div class="panel-heading">
+              <h3 class="field-label" id="screenRootTitle" data-en="Root access">Root 授权</h3>
+              <span class="status-chip" id="screenRootStatus" role="status">未检测</span>
+            </div>
+            <p class="field-help" id="screenRootGrantHelp" hidden></p>
+            <div class="button-row">
+              <button class="button secondary" id="screenRootMagiskAction" type="button" data-en="Open Magisk">打开 Magisk</button>
+              <button class="button secondary" id="screenRootRefreshAction" type="button" data-en="Check access">检测授权</button>
+            </div>
+            <button class="row" id="screenRootNotification" type="button" role="switch" aria-checked="false"
+                    aria-labelledby="screenRootNotificationLabel" aria-describedby="screenRootNotificationHelp" disabled>
+              <span class="row-copy"><span class="row-title" id="screenRootNotificationLabel" data-en="Show Root use notifications">显示 Root 使用提示</span><span class="row-note" id="screenRootNotificationHelp"></span></span>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+            <p class="inline-state" id="screenRootNotice" role="status" data-state="error" hidden></p>
+          </section>
           <div class="field analysis-question"><label for="analysisQuestion" data-en="Question (optional)">问题（选填）</label><textarea id="analysisQuestion" rows="2" maxlength="2000" placeholder="例如：图中这道题怎么解？" data-en-placeholder="For example: How do I solve the problem on screen?"></textarea></div>
           <div class="button-row">
             <button type="button" class="button primary" id="analyzeNow">开始分析</button>
-            <button type="button" class="button secondary" id="projectionAction">授权屏幕共享</button>
           </div>
-          <p class="inline-state" id="projectionNotice" role="status" hidden></p>
           <p class="inline-state" id="statusText" role="status" hidden></p>
+        </div>
+        <div class="panel">
+          <div class="panel-heading"><h2 data-en="Android screen sharing">Android 屏幕共享</h2><span class="status-chip" id="projectionState">未授权</span></div>
+          <p class="field-help" data-en="Audio search and live captions require an active screen-sharing session.">听音搜索和实时字幕需要保持屏幕共享。</p>
+          <div class="button-row"><button type="button" class="button secondary" id="projectionAction">授权屏幕共享</button></div>
+          <p class="inline-state" id="projectionNotice" role="status" hidden></p>
         </div>
         <div class="panel result-card" id="resultCard" hidden>
           <div class="panel-heading"><h2 id="resultTitle">分析结果</h2><span class="status-chip" id="resultState"></span></div>
@@ -168,6 +196,22 @@
             <button type="button" class="row" id="modelOpen"><span class="action-icon"><svg aria-hidden="true"><use href="#i-key"/></svg></span><span class="row-copy"><span class="row-title" data-en="Model configuration">模型配置</span><span class="row-note" id="modelSummary">读取配置中</span></span><svg class="arrow-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <button type="button" class="row" id="subtitleAction" role="switch" aria-checked="false"><span class="action-icon"><svg aria-hidden="true"><use href="#i-captions"/></svg></span><span class="row-copy"><span class="row-title" data-en="Live captions">实时字幕</span><span class="row-note" data-en="Shown in the floating window">在小窗里显示字幕</span></span><span class="switch" aria-hidden="true"></span></button>
           </div>
+          <section class="field" id="audioCapabilityControls" aria-labelledby="audioCapabilityTitle" hidden>
+            <div class="panel-heading">
+              <h3 class="field-label" id="audioCapabilityTitle" data-en="Playback audio capture">播放音频采集</h3>
+              <span class="status-chip" id="audioCapabilityStatus" role="status" aria-describedby="audioCapabilityHelp"></span>
+            </div>
+            <p class="field-help" id="audioCapabilityHelp"></p>
+            <button class="row" id="microphoneFallback" type="button" role="switch" aria-checked="false"
+                    aria-labelledby="microphoneFallbackLabel" aria-describedby="microphoneFallbackHelp" hidden>
+              <span class="row-copy">
+                <span class="row-title" id="microphoneFallbackLabel" data-en="Ask to use the microphone if audio search fails">听音失败时询问使用麦克风</span>
+                <span class="row-note" id="microphoneFallbackHelp" data-en="Confirm each recording in the Android app. Audio search can pick up nearby voices while the app is in the foreground. Live captions still use playback audio.">每次录音前都在 Android 应用中确认。听音仅在应用前台使用麦克风，可能录入周围人声。实时字幕仍使用播放音频。</span>
+              </span>
+              <span class="switch" aria-hidden="true"></span>
+            </button>
+            <p class="inline-state" id="microphoneRecording" role="status" hidden></p>
+          </section>
         </div>
       </section>
 
@@ -340,6 +384,11 @@
       </section>
 
       <section class="page chat-home" id="page-ask" aria-labelledby="askTitle">
+        <button id="updateBanner" class="update-banner" type="button" aria-haspopup="dialog" aria-controls="appUpdateSheet" hidden>
+          <span class="update-banner-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V5m-4 4 4-4 4 4M5 16v3h14v-3"/></svg></span>
+          <span id="updateBannerText" class="update-banner-text"></span>
+          <span class="update-banner-cta" data-en="View update">查看更新</span>
+        </button>
         <section class="panel privacy-expired-notice" id="homePrivacyExpired" aria-labelledby="homePrivacyExpiredTitle" hidden>
           <div class="panel-heading"><h2 id="homePrivacyExpiredTitle" data-en="The privacy session has expired">隐私小窗会话已失效</h2></div>
           <p class="field-help" id="homePrivacyExpiredStatus" role="status"></p>
@@ -451,7 +500,7 @@
       <div class="sheet-heading"><h2 id="modeTitle" data-en="Conversation mode">对话模式</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭" data-en-label="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
       <div class="chat-sheet-options">
         <button type="button" class="chat-sheet-option" data-mode="text" aria-pressed="true"><svg aria-hidden="true"><use href="#i-threads"/></svg><span><strong data-en="Text chat">文字对话</strong><small data-en="Ask and follow up by typing">输入消息并继续追问</small></span></button>
-        <button type="button" class="chat-sheet-option" data-mode="image" aria-pressed="false"><svg aria-hidden="true"><use href="#i-scan"/></svg><span><strong data-en="Screen analysis">识图模式</strong><small data-en="Ask the model about the screen you share">针对共享的画面提问</small></span></button>
+        <button type="button" class="chat-sheet-option" data-mode="image" aria-pressed="false"><svg aria-hidden="true"><use href="#i-scan"/></svg><span><strong data-en="Screen analysis">识图模式</strong><small data-en="Ask the model about the current screen">针对当前画面提问</small></span></button>
         <button type="button" class="chat-sheet-option" data-mode="audio" aria-pressed="false"><svg aria-hidden="true"><use href="#i-audio-wave"/></svg><span><strong data-en="Audio search">听音搜索模式</strong><small data-en="Identify playing audio and search its result">识别播放中的声音，可搜索识别结果</small></span></button>
         <button type="button" class="chat-sheet-option" data-mode="subtitle" aria-pressed="false"><svg aria-hidden="true"><use href="#i-captions"/></svg><span><strong data-en="Live captions">字幕模式</strong><small data-en="Read live captions from playing audio">随播放中的音频显示字幕</small></span></button>
       </div>

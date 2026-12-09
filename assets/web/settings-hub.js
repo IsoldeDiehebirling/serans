@@ -44,7 +44,7 @@
       { id: "compatibilityWindow", icon: "shield", label: ["小窗兼容模式", "Window compatibility mode"],
         note: ["允许手动打开兼容小窗。启用需确认两次，可能阻止截图。", "Allow opening the compatibility window manually. Enabling requires two confirmations and may block screenshots."],
         keywords: ["截屏", "保护", "降级", "capture", "compatibility"], state: "compatibilityWindow", toggle: true },
-      { id: "island", icon: "window", label: ["灵动岛", "Island shortcut"], keywords: ["快捷方式", "状态栏", "胶囊", "capsule", "shortcut"], state: "island" },
+      { id: "island", icon: "window", label: ["悬浮入口", "Floating window shortcut"], keywords: ["灵动岛", "悬浮球", "胶囊", "通知", "捷径", "island", "capsule", "ball", "notification", "shortcut"], state: "overlayEntrance" },
     ] },
     { label: ["设备", "Device"], tone: "green", entries: [
       { id: "notifications", icon: "mark", label: ["通知", "Notifications"], keywords: ["提醒", "通知权限", "alerts"], state: "notifications" },
@@ -66,7 +66,14 @@
     webSearch: ["联网搜索", "Web search"], magicContext: ["Magic Context", "Magic Context"],
     plugins: ["插件", "Plugins"], notifications: ["通知", "Notifications"], performance: ["性能", "Performance"],
     background: ["后台运行", "Background activity"], systemPermissions: ["系统权限", "System permissions"],
-    about: ["关于 SERANS-ATE", "About SERANS-ATE"], island: ["灵动岛", "Island shortcut"],
+    about: ["关于 SERANS-ATE", "About SERANS-ATE"], island: ["悬浮入口", "Floating window shortcut"],
+  };
+
+  const entranceModes = {
+    ball: { label: ["悬浮球", "Floating ball"], note: ["拖动可贴边，长按打开动作菜单。", "Drag to snap to an edge. Touch and hold for actions."] },
+    capsule: { label: ["悬浮胶囊", "Floating capsule"], note: ["点按胶囊打开隐私小窗。", "Tap the capsule to open the privacy window."] },
+    notification: { label: ["仅通知", "Notification only"], note: ["从系统通知打开小窗。需要允许 SERANS-ATE 的通知。", "Open the window from an Android notification. Allow notifications for SERANS-ATE first."] },
+    off: { label: ["关闭", "Off"], note: ["仍可通过桌面快捷方式、控制中心磁贴或应用内按钮打开小窗。", "Open the window from a home screen shortcut, Quick Settings tile, or the app."] },
   };
 
   const detailRows = {
@@ -103,9 +110,6 @@
       { id: "analysis", icon: "scan", label: ["屏幕共享", "Screen sharing"], note: ["需要识图、听音或字幕时，在分析设置中授权", "Grant access for screen, audio or captions in Analysis settings"], page: "analysis", state: "screenSharingStatus" },
       { id: "appPermissions", icon: "shield", label: ["Android 应用权限", "Android app permissions"], note: ["查看系统分配给应用的权限", "Review permissions granted by Android"] },
       { id: "workspace", icon: "threads", label: ["工作区文件访问", "Workspace file access"], note: ["选择可供应用访问的目录", "Choose an accessible folder"] },
-    ],
-    island: [
-      { id: "island", icon: "window", label: ["SERANS-ATE 悬浮胶囊", "SERANS-ATE floating capsule"], note: ["点按胶囊直接展开小窗", "Tap the capsule to expand the floating window"], toggle: true, state: "island" },
     ],
   };
 
@@ -201,6 +205,7 @@
       const value = key === "model" && typeof stored === "object" ? stored?.model : stored;
       if (typeof value === "boolean") return value ? t(["已开启", "On"]) : t(["已关闭", "Off"]);
       if (typeof value !== "string") return "";
+      if (key === "overlayEntrance") return entranceModes[value]?.label ? t(entranceModes[value].label) : "";
       const access = {
         none: ["不可查看", "Web only"], web: ["不可查看", "Web only"],
         workspace: ["工作区内查看", "Workspace read"], full: ["完全权限", "Full access"],
@@ -250,6 +255,21 @@
           value.hidden = value.textContent === "";
         }
       }
+      if (detail === "island") {
+        for (const input of body.querySelectorAll('input[name="overlayEntrance"]')) {
+          input.checked = input.value === state.overlayEntrance;
+          input.disabled = Boolean(state.legacyOverlayEntrance &&
+            input.value !== "off" && input.value !== "capsule");
+        }
+        const notice = body.querySelector("[data-entrance-fallback]");
+        const fallbackText = {
+          notification: ["悬浮入口暂不可用。可从系统通知打开小窗。", "The floating shortcut is unavailable. Use the Android notification to open the window."],
+          app: ["所选入口暂不可用。可从应用内打开小窗。", "The selected shortcut is unavailable. Open the window from within the app."],
+        }[state.entranceFallback];
+        notice.hidden = !fallbackText;
+        const message = fallbackText ? t(fallbackText) : "";
+        if (notice.textContent !== message) notice.textContent = message;
+      }
     }
 
     function group(entries, tone, heading) {
@@ -271,12 +291,46 @@
       else action(entry.id);
     }
 
+    function entranceOptions() {
+      const fieldset = node("fieldset", "privacy-backend-options");
+      fieldset.setAttribute("aria-labelledby", sheetTitle.id);
+      for (const [mode, { label, note }] of Object.entries(entranceModes)) {
+        const option = node("label", "privacy-backend-option");
+        const input = node("input");
+        input.type = "radio";
+        input.name = "overlayEntrance";
+        input.value = mode;
+        input.id = `${sheetTitle.id}-entrance-${mode}`;
+        const copy = node("span", "privacy-backend-copy");
+        const heading = node("strong", "", t(label));
+        const description = node("small", "hub-row-note", t(note));
+        heading.id = `${input.id}-label`;
+        description.id = `${input.id}-description`;
+        input.setAttribute("aria-labelledby", heading.id);
+        input.setAttribute("aria-describedby", description.id);
+        input.addEventListener("change", () => {
+          if (input.checked) action("overlayEntrance", mode);
+          refreshValues();
+        });
+        copy.append(heading, description);
+        option.append(input, copy);
+        fieldset.append(option);
+      }
+      return fieldset;
+    }
+
     function renderDetail() {
       sheetTitle.textContent = t(detailTitle[detail]);
       dismiss.setAttribute("aria-label", t(["关闭", "Close"]));
       const panel = detail === "personalization" ? displayPanel : detail === "about" ? aboutPanel : null;
       if (panel) {
         if (!body.contains(panel)) body.replaceChildren(panel);
+      } else if (detail === "island") {
+        const notice = node("p", "inline-state");
+        notice.setAttribute("role", "status");
+        notice.dataset.entranceFallback = "";
+        notice.hidden = true;
+        body.replaceChildren(notice, entranceOptions());
       } else {
         const list = node("div", "hub-row-group");
         for (const entry of detailRows[detail] || []) list.append(row(entry, "gold", () => perform(entry)));

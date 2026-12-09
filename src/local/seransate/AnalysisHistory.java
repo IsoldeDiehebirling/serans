@@ -26,15 +26,15 @@ import java.util.Map;
 
 final class AnalysisHistory extends SQLiteOpenHelper {
     enum Source {
-        SCREEN("screen", "屏幕分析"),
-        WINDOW_IMAGE("window-image", "小窗识图"),
-        WINDOW_AUDIO("window-audio", "听音分析"),
-        QUESTION("question", "文字问答");
+        SCREEN("screen", R.string.history_source_screen),
+        WINDOW_IMAGE("window-image", R.string.history_source_window_image),
+        WINDOW_AUDIO("window-audio", R.string.history_source_audio),
+        QUESTION("question", R.string.history_source_question);
 
         final String value;
-        final String defaultQuestion;
+        final int defaultQuestion;
 
-        Source(String value, String defaultQuestion) {
+        Source(String value, int defaultQuestion) {
             this.value = value;
             this.defaultQuestion = defaultQuestion;
         }
@@ -55,6 +55,7 @@ final class AnalysisHistory extends SQLiteOpenHelper {
             + "OR instr(lower(model), lower(?)) > 0)";
 
     private static AnalysisHistory shared;
+    private final Context application;
     private long cachedRevision = -1;
 
     static synchronized AnalysisHistory get(Context context) {
@@ -66,6 +67,7 @@ final class AnalysisHistory extends SQLiteOpenHelper {
 
     private AnalysisHistory(Context application) {
         super(application, DATABASE, null, 2);
+        this.application = application;
     }
 
     @Override
@@ -111,7 +113,7 @@ final class AnalysisHistory extends SQLiteOpenHelper {
         ContentValues row = new ContentValues();
         row.put("created_at", timestamp);
         row.put("source", source.value);
-        row.put("question", redactKey(question.isEmpty() ? source.defaultQuestion : question, profile.apiKey));
+        row.put("question", redactKey(question.isEmpty() ? application.getString(source.defaultQuestion) : question, profile.apiKey));
         row.put("answer", redactKey(result.answer, profile.apiKey));
         row.put("provider", redactKey(endpointHost(profile.endpoint), profile.apiKey));
         row.put("model", redactKey(profile.model, profile.apiKey));
@@ -408,8 +410,8 @@ final class AnalysisHistory extends SQLiteOpenHelper {
         }
     }
 
-    private static String redactKey(String text, String key) {
-        return key.isEmpty() ? text : text.replace(key, "[已隐藏密钥]");
+    private String redactKey(String text, String key) {
+        return key.isEmpty() ? text : text.replace(key, application.getString(R.string.history_key_redacted));
     }
 
     private static long readRevision(SQLiteDatabase db) {

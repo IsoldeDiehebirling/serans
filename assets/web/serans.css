@@ -496,6 +496,7 @@ form { gap: 14px; }
 
 .field input::placeholder { color: var(--subtle); opacity: 1; }
 .field-help, .inline-state { color: var(--muted); font-size: .79rem; line-height: 1.55; overflow-wrap: anywhere; }
+.screen-root-controls { gap: 8px; padding-block-start: 10px; border-block-start: 1px solid var(--line); }
 .inline-state { padding: 9px 11px; background: var(--surface-tint); border-radius: 10px; }
 .inline-state[data-state="error"] { color: var(--error); background: var(--error-soft); }
 .inline-state[data-state="active"] { color: var(--good); background: var(--good-soft); }

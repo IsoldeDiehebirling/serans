@@ -185,7 +185,9 @@ public final class AnalysisStreamingSmoke {
                 fixture.ask(withProgress());
                 throw new AssertionError("incomplete stream was counted as a result");
             } catch (IOException error) {
-                check(error.getMessage().contains("未保存不完整结果"), "show a safe retry hint");
+                check(error instanceof LocalizedFailure
+                        && ((LocalizedFailure) error).messageRes == R.string.provider_stream_interrupted,
+                        "show a safe retry hint");
             }
             check(fixture.calls.get() == 1, "a paid request must not be replayed after partial SSE");
             check(fixture.ask(withProgress()).totalTokens == 7 && fixture.calls.get() == 2,

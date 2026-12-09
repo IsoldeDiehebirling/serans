@@ -13,11 +13,12 @@
 | 签名 | 行为 |
 | --- | --- |
 | `getState(): string` | 返回状态快照。序列化失败时返回 `{}`。字段见下文。 |
-| `setSetting(key: string, value: boolean): boolean` | 接受 `webSearch`、`deepSeekSearch`、`magicContext`、`reduceMotion`、`island`、`roundCorners`、`edgeHighlight`、`lowDisturb`。返回是否接受键名。 |
+| `setSetting(key: string, value: boolean): boolean` | 接受 `webSearch`、`deepSeekSearch`、`magicContext`、`reduceMotion`、`island`、`roundCorners`、`edgeHighlight`、`lowDisturb`。返回是否接受键名。旧版 `island` 布尔开关映射为胶囊或关闭。 |
+| `setOverlayEntrance(mode: string): boolean` | 接受 `ball`、`capsule`、`notification`、`off`。返回是否接受设置值，实际选择及回退来自后续状态快照。 |
 | `saveTheme(theme: string): void` | `night` 保存为夜间主题，其余值保存为白天主题。 |
 | `setQuality(quality: string): void` | 保存 `renderQuality` 字符串。保留 `low`、`medium`、`high` 为约定值。 |
 | `setTextZoom(zoom: int): void` | 持久化 WebView 字号比例，限制在 80% 至 200%。 |
-| `openSystemSettings(screen: string): void` | `notifications` 打开应用通知，`background` 打开电池优化，`permissions` 打开应用详情，`overlay` 打开悬浮窗权限，`oemStartup` 和 `oemBackground` 打开厂商自启动和后台弹出设置，入口不可用时打开 Android 应用详情。`rootManager` 打开 Magisk，`shizuku` 打开官方 Shizuku。Root 权限由用户在 Root 管理器授予。 |
+| `openSystemSettings(screen: string): void` | `notifications` 打开应用通知，`background` 打开电池优化，`permissions` 打开应用详情，`overlay` 打开悬浮窗权限，`oemStartup` 和 `oemBackground` 打开厂商自启动和后台弹出设置，入口不可用时打开 Android 应用详情。`rootManager` 打开 Magisk。`screenCaptureMagisk` 从屏幕分析打开 Magisk，返回时重新检测 Root 授权。`shizuku` 打开官方 Shizuku。Root 权限由用户在 Root 管理器授予。 |
 | `openPermissionSettings(): void` | 直接打开本应用的 Android「显示在其他应用上层」授权界面。 |
 | `getDiagnostics(): string` | 返回当前 Activity 会话的最多 24 条诊断事件，数组元素为 `{at, code, event}`。 |
 | `getDiagnosticReport(): string` | 返回结构化诊断报告。 |
@@ -30,13 +31,15 @@
 
 | 签名 | 行为 |
 | --- | --- |
-| `getAppUpdate(): string` | 返回更新快照 `{status, version, installedVersion, size, canInstall}`。`version` 为候选版本名，`installedVersion` 为当前版本名，`size` 为 GitHub 附件的字节数，未知时为 0。 |
+| `getAppUpdate(): string` | 返回更新快照 `{status, version, installedVersion, size, canDownload, canInstall}`。`version` 为候选版本名，`installedVersion` 为当前版本名，`size` 为 GitHub 附件的字节数，未知时为 0。`canDownload` 表示当前有可下载的线上更新。 |
 | `checkAppUpdate(): void` | 查询 SERANS-ATE 的最新正式 GitHub Release。结果通过网页刷新回调通知。 |
 | `downloadAppUpdate(): void` | 下载并验证已查到的 APK。通过验证后可进入安装。 |
 | `chooseAppUpdateFile(): void` | 打开 Android 文件选择器，读取并验证用户选择的 APK。 |
 | `installAppUpdate(): void` | 请求安装已通过验证的 APK。若系统还未允许本应用请求安装，则先打开相应的 Android 授权页面。Android 安装器由用户确认。 |
 
 更新状态包括 `idle`（初始）、`checking`、`current`、`available`、`downloading`、`selecting`、`verifying`、`ready`、`permission_required`、`installing`、`cancelled`、`network_error`、`no_asset`、`reading_error`、`invalid_apk` 和 `installer_error`。`canInstall` 表示已有可安装的验证包，安装权限仍由系统管理。安装包须匹配当前应用 ID 和签名证书，且版本号更高。
+
+进入应用时会在后台检查更新。同一界面实例的自动检查间隔至少为六小时，设置页可以手动检查。正式版读取 GitHub 最新正式发布中的 `Serans-ATE-<版本>.apk`。X 版从最近 20 条公开发布中选择版本最高的 `SERANS-ATE-X-<版本>.apk`。与正式版同时发布时可使用同一条 `v<版本>` 发布，单独发布 X 时使用 `x-v<版本>` 并将其标为 GitHub 预发布。
 
 ### 访问权限、小窗与分析
 
@@ -57,7 +60,11 @@
 | `setEdgeHighlight(value: boolean): void` | 设置小窗描边。等价于 `setSetting("edgeHighlight", value)`。 |
 | `getOverlayStyle(): string` | 返回 `{color, opacity, roundCorners, edgeHighlight}`，失败时为 `{}`。 |
 | `toggleProjection(): void` | 由分析页的「授权屏幕共享」或「停止屏幕共享」按钮调用。权限弹窗与共享生命周期由 Android 管理。取消结果仅用于分析页。 |
-| `runMediaMode(mode: string, question: string): void` | 支持 `vision`（识图）、`audio`（听音搜索）、`captions`（字幕开关）。识图可附带问题；未共享时提示用户到分析页手动授权。 |
+| `setScreenCaptureBackend(backend: string): void` | 接受 `projection` 和 `root`。选择 Root 时通过原生弹窗确认整屏采集。读取状态快照确认保存结果。 |
+| `setMicrophoneFallback(enabled: boolean): void` | 保存是否允许在设备播放采集失败后提示麦克风短录。录制只由应用前台的原生确认触发。 |
+| `refreshScreenRootAccess(): void` | 在 Root 采集模式下检测设备是否已为本应用授予 Root，并尝试读取 Magisk 31.1 的使用提示开关。 |
+| `setScreenRootNotification(enabled: boolean): void` | 在本应用已获 Root 且已读取支持的 Magisk 提示策略时，修改本应用的 Root 使用提示。以状态快照中的回读结果为准。 |
+| `runMediaMode(mode: string, question: string): void` | 支持 `vision`（识图）、`audio`（听音搜索）、`captions`（字幕开关）。识图使用所选采集方式，可附带问题。听音和字幕使用 Android 屏幕共享。 |
 | `toggleSubtitles(): void` | 请求运行 `captions` 模式。 |
 | `analyzeScreen(): void` | 对当前画面执行一次识图。分析状态和错误通过状态快照返回。 |
 | `analyzeQuestion(question: string): void` | 对当前画面执行一次识图并附带问题。 |
@@ -103,11 +110,15 @@ Token 数值来自服务商响应，未返回的指标以 `null` 表示。按模
 | `theme`、`textZoom`、`quality`、`versionName` | 页面主题、字号比例、保存的渲染质量设置、当前 APK 版本名。 |
 | `versionCode`、`signingFingerprintSha256` | 当前 APK 版本号和签名证书 SHA-256 指纹。 |
 | `crashPending`、`diagnosticExportStatus` | 是否有未读崩溃。导出状态为空字符串或 `choosing`、`writing`、`saved`、`failed`、`cancelled`。 |
-| `windowOpen`、`overlayAllowed`、`island` | 小窗提交首帧且仍拥有悬浮权限时，`windowOpen` 为 `true`。窗口分离、图层销毁或权限收回后转为 `false`。其余两项分别表示悬浮窗权限和胶囊入口开关。 |
+| `windowOpen`、`overlayAllowed`、`island` | 小窗向前台服务提交首帧且仍拥有悬浮权限时，`windowOpen` 为 `true`。窗口分离、图层销毁或权限收回后转为 `false`。前台服务的窗口状态可跨设置页重新创建。其余两项分别表示悬浮窗权限及是否选择球或胶囊入口。 |
+| `overlayEntrance`、`entranceFallback` | 用户选择的入口及当前回退途径。回退为 `notification` 或 `app`，空字符串表示无需回退。诊断报告的 `overlay` 同时记录入口选择、回退和 `entranceAttachFailures` 附着失败次数。 |
 | `windowProtection`、`compatibilityWindow` | `excluded` 表示已经排除小窗图层，`secure` 为系统兼容保护，`off` 为未开启。兼容权限开关初始为 `false`，两次确认成功后才保存。 |
 | `privacyBackends`、`rootManagerAvailable` | 后端快照 `{selected, statuses, pending, sessionReady, failure}`。三个状态分别来自后端实现。失败是枚举名称，空字符串表示当前无失败。第二个字段表示可直接打开 Magisk。 |
-| `projectionActive`、`subtitleActive`、`captionPreview` | 屏幕共享状态、字幕状态、近期字幕文本。 |
-| `projectionConsentPending`、`projectionStatus`、`projectionError` | 正在等待授权时的布尔标记，屏幕共享状态（空字符串、`pending`、`cancelled`、`failed`、`stopped`、`idle_released`）及可选错误详情。空闲释放后，下一次共享需要系统重新授权。 |
+| `screenCaptureBackend` | 单帧识图的采集方式，默认 `projection`，也可设为 `root`。 |
+| `audioCapability` | 听音自检状态 `status`（`unchecked`、`checking`、`available`、`degraded`、`unavailable`），原因 `reason`（空值或 `access`、`model`、`projection`、`permission`、`no_signal`、`recorder`），以及 `microphoneFallback` 和 `microphoneRecording` 布尔值。诊断可读取相同字段。 |
+| `screenRootAccess` | 屏幕采集的 Root 状态。包含 `status`（`unknown`、`checking`、`authorized`、`denied`、`missing`、`error`），`notificationSupported`、`updating`、`message`，以及成功读取通知策略时的布尔值 `notificationEnabled`。 |
+| `projectionActive`、`subtitleActive`、`captionPreview` | 屏幕共享状态、字幕会话状态和最多 3000 个 UTF-16 代码单元的近期字幕预览。字幕状态和预览来自屏幕共享服务，在设置页重新创建后仍可读取。 |
+| `projectionConsentPending`、`projectionStatus`、`projectionError` | 等待 Android 授权时的布尔标记，屏幕共享状态（空字符串、`pending`、`starting`、`stopping`、`cancelled`、`failed`、`stopped`、`preempted`）及可选错误详情。`preempted` 表示 Android 结束了会话。共享持续到用户或系统结束会话。 |
 | `status` | 当前操作提示或失败原因。 |
 | `access`、`reviewingAccess`、`workspace` | 本次对话权限模式、自动审核是否进行中、是否已有工作区授权。 |
 | `webSearch`、`deepSeekSearch`、`magicContext`、`reduceMotion` | 网页搜索、DeepSeek 搜索工具、上下文、减少动效开关。 |

@@ -8,9 +8,11 @@ import static local.seransate.FloatingCard.CAPTURE_NONE;
 
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.AppOpsManager;
+import android.app.KeyguardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -18,7 +20,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -40,7 +41,6 @@ import android.view.Gravity;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
 import android.webkit.JavascriptInterface;
@@ -85,8 +85,6 @@ public final class ProbeActivity extends Activity {
     private static final int ANALYSIS_MAX_CHARS = 6000;
     private static final long ANALYSIS_STREAM_REFRESH_MS = 75;
     private static final int MIN_OPACITY = 25;
-    private static final int SUBTITLE_CHUNK_SECONDS = 3;
-    private static final int SUBTITLE_MAX_CHARS = 8000;
     private static final int AUDIO_PERMISSION_REQUEST = 32;
     private static final int AUDIO_SECONDS = 12;
     private static final String COMPATIBILITY_WINDOW = "compatibilityWindow";
@@ -96,21 +94,25 @@ public final class ProbeActivity extends Activity {
     private static final int WORKSPACE_CONSENT = 33;
     private static final int DIAGNOSTIC_EXPORT = 34;
     private static final String DEFAULT_ACCESS = "workspace";
-    private static final String[] COLOR_NAMES = {"雾紫", "青绿", "雾蓝", "暖棕"};
+    private static final String SCREEN_CAPTURE_BACKEND = "screenCaptureBackend";
+    private static final String MICROPHONE_FALLBACK = "audioMicrophoneFallback";
+    private static final String SCREEN_PROJECTION = "projection";
+    private static final String SCREEN_ROOT = "root";
     private static final int[] PALETTES = {0xffd3c9ff, 0xff95efdc, 0xffa5ddff, 0xffffc79d};
 
-    private final OverlayWindowHost<FloatingCard> overlayWindow = new OverlayWindowHost<>(CAPTURE_NONE);
     private SharedPreferences preferences;
     private String note;
-    private FloatingCard.Placement overlayPlacement;
     private int opacityPercent;
     private int paletteIndex;
     private boolean roundCorners = true;
     private boolean edgeHighlight = true;
     private AlertDialog compatibilityConfirmation;
+    private FollowUpActivity.Request followUp;
     private PrivacySessionManager privacySessions;
     private WirelessPairingUi wirelessPairing;
     private volatile boolean rootManagerAvailable;
+    private ScreenRootAccess screenRootAccess;
+    private boolean refreshScreenRootOnResume;
     private static final int CLOSED_STAGE_HEIGHT = 222;
     private static final int OPEN_STAGE_HEIGHT = 177;
     private SettingsPage currentPage;
@@ -126,6 +128,7 @@ public final class ProbeActivity extends Activity {
     private volatile String diagnosticExportStatus = "";
     private boolean diagnosticExportPending;
     private volatile boolean projectionConsentPending;
+    private String projectionConsentMode;
     private volatile String projectionStatus = "";
     private volatile String projectionError = "";
     private volatile AnalysisStatus webAnalysisStatus = new AnalysisStatus(0, false, false, false, "", false, false);
@@ -135,17 +138,23 @@ public final class ProbeActivity extends Activity {
     private boolean overlayAnalysisFailed;
     private boolean audioSource;
     private boolean modelImage = true;
-    private boolean modelAudio;
-    private AnalysisProvider.RequestScope analysisRequest;
+    private volatile boolean modelAudio;
+    private volatile AnalysisProvider.RequestScope analysisRequest;
+    private AnalysisJob analysisJob;
+    private AnalysisRetry windowRetry;
+    private boolean rootAnalysis;
     private ScreenCaptureService.AnalysisHold mediaProjectionHold;
     private AnalysisStream analysisStream;
     private AnalysisRetry analysisRetry;
     private AnalysisProvider.RequestScope overlayQuestionRequest;
     private AnalysisHistory.Source analysisSource;
-    private AnalysisProvider.RequestScope subtitleRequest;
     private boolean pendingAudioAfterPermission;
     private boolean pendingSubtitlesAfterPermission;
-    private boolean activityResumed;
+    private volatile boolean activityResumed;
+    private volatile boolean playbackChecking;
+    private volatile AudioCapability.Observation playbackObservation = AudioCapability.Observation.UNCHECKED;
+    private volatile AnalysisProvider.RequestScope microphoneCapture;
+    private AlertDialog microphoneOffer;
     private boolean privacyEntryPending;
     private volatile boolean reviewingAccess;
     private AnalysisProvider.RequestScope accessReview;
@@ -153,14 +162,9 @@ public final class ProbeActivity extends Activity {
     private boolean workspaceWriteRequested;
     private final JSONArray diagnostics = new JSONArray();
     private WorkspaceAccess workspace;
-    private FloatingIsland island;
     private String attachedDocument;
-    private volatile boolean subtitleActive;
     private boolean subtitleShown;
-    private boolean subtitlePending;
-    private volatile String captionPreview = "";
-    private byte[] subtitleQueued;
-    private final StringBuilder subtitleText = new StringBuilder();
+    private final Runnable captionListener = this::onCaptionsChanged;
     private String analysisResult = "";
     private final ExecutorService analysisWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService localDataWorker = Executors.newSingleThreadExecutor();
@@ -180,19 +184,6 @@ public final class ProbeActivity extends Activity {
     private AnalysisHistory history;
     private final Runnable projectionListener = this::updateProjectionStatus;
     private final android.os.Handler windowHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable overlayPermissionCheck = new Runnable() {
-        @Override
-        public void run() {
-            if (overlayWindow.view() == null || isFinishing() || isDestroyed()) {
-                return;
-            }
-            if (Settings.canDrawOverlays(ProbeActivity.this)) {
-                windowHandler.postDelayed(this, 750L);
-            } else {
-                refreshOverlayPermission();
-            }
-        }
-    };
     private final AppOpsManager.OnOpChangedListener overlayPermissionListener = (op, packageName) -> {
         if (AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW.equals(op)
                 && (packageName == null || getPackageName().equals(packageName))) {
@@ -282,15 +273,7 @@ public final class ProbeActivity extends Activity {
         }
     }
 
-    private enum SettingsPage {
-        HOME("设置"), PRIVACY("隐私小窗"), ANALYSIS("屏幕分析"), APPEARANCE("小窗外观");
-
-        final String label;
-
-        SettingsPage(String label) {
-            this.label = label;
-        }
-    }
+    private enum SettingsPage { HOME, PRIVACY, ANALYSIS, APPEARANCE }
 
     @Override
     public void onCreate(Bundle state) {
@@ -298,6 +281,8 @@ public final class ProbeActivity extends Activity {
         preferences = getSharedPreferences("appearance", MODE_PRIVATE);
         privacySessions = new PrivacySessionManager(this, preferences, this::pushState);
         wirelessPairing = new WirelessPairingUi(this, privacySessions);
+        screenRootAccess = new ScreenRootAccess(this, this::pushState);
+        refreshScreenRootOnResume = state != null && state.getBoolean("refreshScreenRootOnResume");
         try {
             android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
             versionName = info.versionName;
@@ -309,13 +294,13 @@ public final class ProbeActivity extends Activity {
         appUpdates = new AppUpdates(this, this::pushState, versionName, versionCode, signingFingerprint, state);
         lastCrash = CrashReports.read(this);
         diagnosticExportPending = state != null && state.getBoolean("diagnosticExportPending");
-        overlayPlacement = new FloatingCard.Placement(preferences);
         workspace = new WorkspaceAccess(this);
         history = AnalysisHistory.get(this);
         note = preferences.getString("note", "");
         opacityPercent = clamp(preferences.getInt("opacity", 100), MIN_OPACITY, 100);
         paletteIndex = clamp(preferences.getInt("color", 0), 0, PALETTES.length - 1);
         projectionConsentPending = state != null && state.getBoolean("projectionConsentPending");
+        projectionConsentMode = state == null ? null : state.getString("projectionConsentMode");
         projectionStatus = state == null ? "" : state.getString("projectionStatus", "");
         projectionError = state == null ? "" : state.getString("projectionError", "");
         workspaceWriteRequested = state != null && state.getBoolean("workspaceWriteRequested");
@@ -328,13 +313,15 @@ public final class ProbeActivity extends Activity {
         } catch (IOException ignored) {
             // 配置读不出来时按默认能力渲染，用户重填一次即可。
         }
-        applyShellTheme(preferences.getInt("theme", 1) == 1);
-        island = new FloatingIsland(this, () -> preferences.getBoolean("web_reduceMotion", false),
-                () -> requestPrivacyWindow(true));
-        island.setEnabled(preferences.getBoolean("web_island", false));
+        boolean night = preferences.getInt("theme", 1) == 1;
+        boolean showLaunchMark = state == null && getIntent().getBooleanExtra(SplashActivity.EXTRA_SHOW_LAUNCH_MARK, false);
+        applyShellTheme(night || showLaunchMark);
+        subtitleShown = OverlayService.captionSelection(ScreenCaptureService.CAPTIONS.snapshot().active);
+        ScreenCaptureService.CAPTIONS.addListener(captionListener);
+        OverlayService.connect(floatingCardListener);
         getSystemService(AppOpsManager.class).startWatchingMode(
                 AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, getPackageName(), overlayPermissionListener);
-        buildControls();
+        buildControls(night, showLaunchMark);
         appUpdates.restore();
         updateStatus(null);
         ScreenCaptureService.addStateListener(projectionListener);
@@ -350,6 +337,7 @@ public final class ProbeActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         applyIntent(intent);
+        if (activityResumed) OverlayService.resumeAction(floatingCardListener);
     }
 
     @Override
@@ -357,48 +345,57 @@ public final class ProbeActivity extends Activity {
         super.onResume();
         activityResumed = true;
         appUpdates.resumed();
-        island.setSuspended(true);
+        OverlayService.suspendEntrance(true);
         rootManagerAvailable = magiskLaunchIntent() != null;
+        if (refreshScreenRootOnResume) {
+            refreshScreenRootOnResume = false;
+            if (SCREEN_ROOT.equals(screenCaptureBackend())) screenRootAccess.refresh();
+        }
         privacySessions.refresh();
         refreshOverlayPermission();
-        switch (RootPrivacyInstrumentation.takePendingOpen()) {
+        switch (RootPrivacyInstrumentation.takePendingOpen(this)) {
             case READY:
                 privacySessions.confirmSession();
-                showOverlay("skip", false);
+                showOverlay(false, null);
                 break;
             case UNSUPPORTED:
                 hiddenApiStatus = "blocked";
                 overlayFailure = "hidden_api_blocked";
                 privacySessions.unsupportedSession();
-                updateStatus("当前系统无法在严格小窗会话中提供截图排除。");
+                updateStatus(getString(R.string.privacy_strict_unavailable));
                 break;
             case NONE:
                 break;
         }
         openPrivacyEntryIfResumed();
+        OverlayService.resumeAction(floatingCardListener);
     }
 
     @Override
     protected void onPause() {
         activityResumed = false;
+        dismissMicrophoneOffer();
+        if (microphoneCapture != null) cancelMediaWork(false);
         super.onPause();
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        island.setSuspended(false);
+        OverlayService.suspendEntrance(false);
     }
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         appUpdates.save(state);
         state.putBoolean("projectionConsentPending", projectionConsentPending);
+        state.putString("projectionConsentMode", projectionConsentMode);
         state.putString("projectionStatus", projectionStatus);
         state.putString("projectionError", projectionError);
         state.putBoolean("workspaceWriteRequested", workspaceWriteRequested);
         state.putBoolean("diagnosticExportPending", diagnosticExportPending);
         state.putBoolean("privacyEntryPending", privacyEntryPending);
+        state.putBoolean("refreshScreenRootOnResume", refreshScreenRootOnResume);
         super.onSaveInstanceState(state);
     }
 
@@ -408,7 +405,7 @@ public final class ProbeActivity extends Activity {
             webView.evaluateJavascript(
                     "window.__seransGoBack ? window.__seransGoBack() : false", handled -> {
                         if ("false".equals(handled) && !isFinishing()) {
-                            if (overlayWindow.view() == null && !preferences.getBoolean("web_island", false)) {
+                            if (OverlayService.view() == null && OverlayEntrance.read(preferences) == OverlayEntrance.Mode.OFF) {
                                 super.onBackPressed();
                             } else {
                                 moveTaskToBack(true);
@@ -423,14 +420,15 @@ public final class ProbeActivity extends Activity {
     @Override
     protected void onDestroy() {
         appUpdates.close();
+        screenRootAccess.close();
         getSystemService(AppOpsManager.class).stopWatchingMode(overlayPermissionListener);
         if (compatibilityConfirmation != null) {
             compatibilityConfirmation.dismiss();
         }
         wirelessPairing.cancel();
         privacySessions.close();
-        island.release();
         ScreenCaptureService.removeStateListener(projectionListener);
+        ScreenCaptureService.CAPTIONS.removeListener(captionListener);
         WebView view = webView;
         webView = null;
         if (view != null) {
@@ -440,9 +438,10 @@ public final class ProbeActivity extends Activity {
             }
             view.destroy();
         }
-        closeOverlay();
+        finishFollowUpForHandoff();
         cancelAccessReview();
         cancelMediaWork(true);
+        OverlayService.disconnect(floatingCardListener);
         analysisWorker.shutdownNow();
         localDataWorker.shutdown();
         accountWorker.shutdownNow();
@@ -468,7 +467,10 @@ public final class ProbeActivity extends Activity {
                     try {
                         workspace.acceptDirectory(data, writable);
                         addDiagnostic(DiagnosticEvent.WORKSPACE_GRANTED);
-                        runOnUiThread(this::openWorkspace);
+                        runOnUiThread(() -> {
+                            attachedDocument = null;
+                            openWorkspace();
+                        });
                     } catch (IOException | JSONException error) {
                         runOnUiThread(() -> updateStatus(error.getMessage()));
                     }
@@ -480,7 +482,14 @@ public final class ProbeActivity extends Activity {
         if (requestCode != SCREEN_CONSENT) {
             return;
         }
+        if (!projectionConsentPending) return;
+        String requestedMode = projectionConsentMode;
         projectionConsentPending = false;
+        projectionConsentMode = null;
+        if ("web".equals(accessMode()) || !accessMode().equals(requestedMode)) {
+            pushState();
+            return;
+        }
         if (resultCode != RESULT_OK || data == null) {
             setProjectionStatus("cancelled", "");
             return;
@@ -493,11 +502,16 @@ public final class ProbeActivity extends Activity {
         }
     }
 
-    private void buildControls() {
-        boolean night = preferences.getInt("theme", 1) == 1;
+    private void buildControls(boolean night, boolean showLaunchMark) {
         int textZoom = clamp(preferences.getInt("webTextZoom", 100), 80, 200);
-        webView = WebShell.create(this, new ShellBridge(), night, textZoom);
+        boolean motion = !preferences.getBoolean("web_reduceMotion", false) && ValueAnimator.areAnimatorsEnabled();
+        StartupMark mark = showLaunchMark ? new StartupMark(this, motion, () -> applyShellTheme(night)) : null;
+        webView = WebShell.create(this, new ShellBridge(), night, textZoom, mark == null ? null : mark::onContentReady);
         setContentView(webView);
+        if (mark != null) {
+            addContentView(mark, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         currentPage = SettingsPage.HOME;
     }
 
@@ -510,49 +524,60 @@ public final class ProbeActivity extends Activity {
     }
 
     private void updateProjectionStatus() {
-        if (!ScreenCaptureService.isActive()) {
-            String error = ScreenCaptureService.getLastError();
-            boolean releasedWhenIdle = ScreenCaptureService.wasIdleRelease();
-            if (!releasedWhenIdle) cancelMediaWork();
-            if (error != null) {
-                projectionStatus = "failed";
-                projectionError = error;
-            } else if (releasedWhenIdle) {
-                projectionStatus = "idle_released";
-                projectionError = "";
-            }
-        } else {
+        ProjectionRequestGate.Phase phase = ScreenCaptureService.phase();
+        if (ScreenCaptureService.isActive()) {
             projectionStatus = "";
             projectionError = "";
+        } else if (phase != ProjectionRequestGate.Phase.STARTING) {
+            playbackObservation = AudioCapability.Observation.UNCHECKED;
+            String error = ScreenCaptureService.getLastError();
+            if (phase == ProjectionRequestGate.Phase.STOPPING) {
+                cancelMediaWork(false, true);
+                if (error == null) {
+                    projectionStatus = "stopped";
+                    projectionError = "";
+                }
+            }
+            if ("preempted".equals(error)) {
+                projectionStatus = "preempted";
+                projectionError = "";
+            } else if (error != null) {
+                projectionStatus = "failed";
+                projectionError = error;
+            }
         }
         redrawOverlay();
         pushState();
     }
 
     private void toggleProjection() {
+        if (projectionConsentPending || ScreenCaptureService.isTransitioning()) {
+            return;
+        }
         if (ScreenCaptureService.isActive()) {
-            cancelMediaWork();
+            ScreenCaptureService.CAPTIONS.stop();
+            cancelMediaWork(false, true);
             ScreenCaptureService.stop(this);
             setProjectionStatus("stopped", "");
             return;
         }
-        if (projectionConsentPending) {
-            return;
-        }
-        if ("web".equals(accessMode())) {
-            setProjectionStatus("failed", "当前对话只能联网搜索。请先切换对话权限。");
+        String mode = accessMode();
+        if ("web".equals(mode)) {
+            setProjectionStatus("failed", getString(R.string.access_search_only));
             return;
         }
         try {
             MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
-            Intent consent = Build.VERSION.SDK_INT >= 34 && "full".equals(accessMode())
+            Intent consent = Build.VERSION.SDK_INT >= 34 && "full".equals(mode)
                     ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
                     : manager.createScreenCaptureIntent();
+            projectionConsentMode = mode;
             projectionConsentPending = true;
-            setProjectionStatus("pending", "");
+            setProjectionStatus("", "");
             startActivityForResult(consent, SCREEN_CONSENT);
         } catch (RuntimeException error) {
             projectionConsentPending = false;
+            projectionConsentMode = null;
             setProjectionStatus("failed", "");
         }
     }
@@ -563,38 +588,98 @@ public final class ProbeActivity extends Activity {
         pushState();
     }
 
+    private String reportedProjectionStatus() {
+        if (projectionConsentPending) return "pending";
+        switch (ScreenCaptureService.phase()) {
+            case STARTING: return "starting";
+            case STOPPING: return "stopping";
+            default: return projectionStatus;
+        }
+    }
+
+    private boolean screenCaptureBackendBusy() {
+        return analysisBusy() || reviewingAccess || projectionConsentPending
+                || ScreenCaptureService.isTransitioning();
+    }
+
+    private String screenCaptureBackend() {
+        return SCREEN_ROOT.equals(preferences.getString(SCREEN_CAPTURE_BACKEND, SCREEN_PROJECTION))
+                ? SCREEN_ROOT : SCREEN_PROJECTION;
+    }
+
+    private void changeScreenCaptureBackend(String backend) {
+        if (backend.equals(screenCaptureBackend())) return;
+        if (screenCaptureBackendBusy()) {
+            updateStatus(getString(R.string.screen_backend_busy));
+            return;
+        }
+        if (SCREEN_ROOT.equals(backend)) {
+            if (RootPrivacySession.findSu() == null) {
+                updateStatus(getString(R.string.screen_backend_root_missing));
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.screen_backend_root_title)
+                    .setMessage(R.string.screen_backend_root_consent)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.screen_backend_root_use, (dialog, which) -> {
+                        if (screenCaptureBackendBusy()) {
+                            updateStatus(getString(R.string.screen_backend_busy));
+                        } else {
+                            saveScreenCaptureBackend(SCREEN_ROOT);
+                        }
+                    }).show();
+            return;
+        }
+        saveScreenCaptureBackend(SCREEN_PROJECTION);
+    }
+
+    private void saveScreenCaptureBackend(String backend) {
+        preferences.edit().putString(SCREEN_CAPTURE_BACKEND, backend).apply();
+        clearAnalysisRetry(false);
+        updateStatus(getString(SCREEN_ROOT.equals(backend)
+                ? R.string.screen_backend_root_selected : R.string.screen_backend_projection_selected));
+        if (SCREEN_ROOT.equals(backend)) screenRootAccess.refresh();
+    }
+
     void analyzeScreen() {
         analyzeScreen(null, AnalysisHistory.Source.SCREEN);
     }
 
     private void analyzeScreen(String question, AnalysisHistory.Source source) {
-        if (overlayWindow.protection() == CAPTURE_SECURE) {
-            updateStatus("请先关闭兼容小窗，再识图，以免截屏被拦截或出现黑块。");
+        if (OverlayService.protection() == CAPTURE_SECURE) {
+            updateStatus(getString(R.string.analysis_close_compat));
             return;
         }
-        authorizeMedia("按需读取一帧屏幕图像", () -> analyzeAuthorizedScreen(question, source));
+        authorizeMedia(getString(R.string.analysis_access_screen), () -> analyzeAuthorizedScreen(question, source));
     }
 
     private void analyzeAuthorizedScreen(String question, AnalysisHistory.Source source) {
-        if (overlayWindow.protection() == CAPTURE_SECURE) {
-            updateStatus("请先关闭兼容小窗，再识图，以免截屏被拦截或出现黑块。");
+        if (OverlayService.protection() == CAPTURE_SECURE) {
+            updateStatus(getString(R.string.analysis_close_compat));
             return;
         }
         if (!canStartAnalysis()) {
             return;
         }
         clearAnalysisRetry(true);
-        Log.i(TAG, "Analyze requested, projection=" + ScreenCaptureService.isActive());
+        boolean useRoot = SCREEN_ROOT.equals(screenCaptureBackend());
+        Log.i(TAG, "Screen analysis requested, backend=" + screenCaptureBackend());
         preferences.edit()
                 .putInt("stat_scanCount", preferences.getInt("stat_scanCount", 0) + 1)
                 .putLong("stat_lastScan", System.currentTimeMillis())
                 .apply();
         if (!modelImage) {
-            finishAnalysis("当前模型没有开启图片输入，请到「模型与 API 设置」里打开。", true);
+            finishAnalysis(getString(R.string.analysis_image_input_disabled), true);
             return;
         }
-        if (!ScreenCaptureService.isActive()) {
-            finishAnalysis("请先回到主界面点「授权屏幕分析」。", true);
+        if (!useRoot && !ScreenCaptureService.isActive()) {
+            finishAnalysis(getString(R.string.analysis_share_required), true);
+            return;
+        }
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        if (useRoot && keyguard.isKeyguardLocked()) {
+            finishAnalysis(getString(R.string.screen_backend_unlock), true);
             return;
         }
         AnalysisProvider.Profile profile = profileForCapture();
@@ -604,14 +689,39 @@ public final class ProbeActivity extends Activity {
         AnalysisProvider.RequestScope request = new AnalysisProvider.RequestScope();
         analysisRequest = request;
         analysisSource = source;
-        mediaProjectionHold = ScreenCaptureService.holdForAnalysis();
+        rootAnalysis = useRoot;
+        if (!useRoot) mediaProjectionHold = ScreenCaptureService.holdForAnalysis();
         analysisPending = true;
         analysisFailed = false;
         audioSource = false;
         startAnalysisStream(request, false, source != AnalysisHistory.Source.WINDOW_IMAGE,
                 () -> analyzeScreen(question, source));
-        showAnalysisText("正在分析当前画面…");
-        ScreenCaptureService.capture(new ScreenCaptureService.CaptureCallback() {
+        showAnalysisText(getString(R.string.analysis_screen_pending));
+        if (useRoot) {
+            analysisWorker.execute(() -> {
+                try {
+                    if (keyguard.isKeyguardLocked()) throw new IOException(getString(R.string.screen_backend_unlock));
+                    byte[] jpeg = RootScreenCapture.capture(this, request);
+                    request.check();
+                    runOnUiThread(() -> {
+                        if (analysisRequest != request || isFinishing() || isDestroyed()) return;
+                        if (keyguard.isKeyguardLocked()) {
+                            failAnalysis(request, getString(R.string.screen_backend_unlock));
+                            return;
+                        }
+                        submitAnalysis(request, profile, source,
+                                () -> AnalysisProvider.analyzeResult(profile, jpeg, request, question));
+                    });
+                } catch (IOException error) {
+                    runOnUiThread(() -> {
+                        if (analysisRequest != request) return;
+                        failScreenFrame(request, error.getMessage());
+                    });
+                }
+            });
+            return;
+        }
+        ScreenCaptureService.capture(this, new ScreenCaptureService.CaptureCallback() {
             @Override
             public void onCaptured(byte[] jpeg) {
                 Log.i(TAG, "Captured " + (jpeg == null ? -1 : jpeg.length) + " bytes");
@@ -619,40 +729,53 @@ public final class ProbeActivity extends Activity {
                     return;
                 }
                 submitAnalysis(request, profile, source,
-                        () -> AnalysisProvider.analyzeResult(profile, jpeg, request, question),
-                        "分析无法启动，请重试。");
+                        () -> AnalysisProvider.analyzeResult(profile, jpeg, request, question));
             }
 
             @Override
             public void onError(String message) {
-                if (ScreenCaptureService.OBSCURED_FRAME.equals(message)) {
-                    addDiagnostic(DiagnosticEvent.CAPTURE_OBSCURED);
-                }
                 Log.w(TAG, "Capture failed: " + message);
-                failAnalysis(request, message);
+                failScreenFrame(request, message);
             }
         });
     }
 
+    private void failScreenFrame(AnalysisProvider.RequestScope request, String message) {
+        if (ScreenCaptureService.OBSCURED_FRAME.equals(message)) {
+            addDiagnostic(DiagnosticEvent.CAPTURE_OBSCURED);
+            message = getString(R.string.capture_obscured);
+        }
+        failAnalysis(request, message);
+    }
+
     private void transcribeScreen() {
-        authorizeMedia("录取一段系统播放音频", this::transcribeAuthorizedScreen);
+        authorizeMedia(getString(R.string.analysis_access_audio), this::transcribeAuthorizedScreen);
     }
 
     private void transcribeAuthorizedScreen() {
-        if (!canStartAnalysis()) {
+        transcribeAuthorizedScreen(ScreenCaptureService.AudioSource.PLAYBACK);
+    }
+
+    private void transcribeAuthorizedScreen(ScreenCaptureService.AudioSource source) {
+        boolean microphone = source == ScreenCaptureService.AudioSource.MICROPHONE;
+        if (!canStartAnalysis() || (microphone && !canOfferMicrophone())) {
             return;
         }
         clearAnalysisRetry(true);
         Log.i(TAG, "Audio requested, projection=" + ScreenCaptureService.isActive());
         if (!modelAudio) {
-            finishAnalysis("当前模型没有开启音频输入，请到「模型与 API 设置」里打开。", true);
+            finishAnalysis(getString(R.string.analysis_audio_input_disabled), true);
             return;
         }
         if (!ScreenCaptureService.isActive()) {
-            finishAnalysis("请先回到主界面点「授权屏幕分析」。", true);
+            finishAnalysis(getString(R.string.analysis_projection_required), true);
             return;
         }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!recordAudioGranted()) {
+            if (microphone) {
+                finishAnalysis(getString(R.string.analysis_audio_permission), true);
+                return;
+            }
             pendingAudioAfterPermission = true;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION_REQUEST);
             return;
@@ -668,26 +791,107 @@ public final class ProbeActivity extends Activity {
         analysisPending = true;
         analysisFailed = false;
         audioSource = true;
-        showAnalysisText("正在听取屏幕声音…");
-        ScreenCaptureService.captureAudio(AUDIO_SECONDS, new ScreenCaptureService.AudioCallback() {
+        if (microphone) microphoneCapture = request;
+        else playbackChecking = true;
+        showAnalysisText(getString(microphone ? R.string.audio_microphone_pending : R.string.analysis_audio_pending));
+        ScreenCaptureService.captureAudio(this, AUDIO_SECONDS, source,
+                () -> analysisRequest == request && (!microphone || microphoneCaptureAllowed(request)),
+                new ScreenCaptureService.AudioCallback() {
             @Override
             public void onCaptured(byte[] wav) {
-                Log.i(TAG, "Audio captured " + (wav == null ? -1 : wav.length) + " bytes");
-                if (analysisRequest != request || !ScreenCaptureService.isActive()) {
+                if (analysisRequest != request) return;
+                if (!ScreenCaptureService.isActive() || (microphone && !microphoneCaptureAllowed(request))) {
+                    microphoneCapture = null;
+                    playbackChecking = false;
+                    failAnalysis(request, getString(R.string.analysis_cancelled));
                     return;
                 }
-                showAnalysisText("正在识别声音…");
+                if (microphone) {
+                    microphoneCapture = null;
+                } else {
+                    playbackChecking = false;
+                    playbackObservation = AudioCapability.Observation.SIGNAL;
+                }
+                showAnalysisText(getString(R.string.analysis_audio_recognizing));
                 submitAnalysis(request, profile, AnalysisHistory.Source.WINDOW_AUDIO,
-                        () -> AnalysisProvider.transcribeSearchResult(profile, wav, request),
-                        "听音无法启动，请重试。");
+                        () -> AnalysisProvider.transcribeSearchResult(profile, wav, request));
             }
 
             @Override
-            public void onError(String message) {
-                Log.w(TAG, "Audio capture failed: " + message);
-                failAnalysis(request, message);
+            public void onError(ScreenCaptureService.AudioFailure failure, String message) {
+                if (analysisRequest != request) return;
+                Log.w(TAG, "Audio capture failed: " + failure);
+                if (microphone) {
+                    microphoneCapture = null;
+                    failAnalysis(request, message);
+                    return;
+                }
+                playbackChecking = false;
+                AudioCapability.Observation observation;
+                switch (failure) {
+                    case NO_SIGNAL: observation = AudioCapability.Observation.NO_SIGNAL; break;
+                    case RECORDER: observation = AudioCapability.Observation.RECORDER_ERROR; break;
+                    default: observation = null;
+                }
+                if (observation != null) playbackObservation = observation;
+                boolean suggest = observation != null && preferences.getBoolean(MICROPHONE_FALLBACK, false);
+                failAnalysis(request, suggest && !activityResumed
+                        ? getString(R.string.audio_microphone_foreground) : message);
+                if (suggest && canOfferMicrophone()) confirmMicrophoneFallback();
             }
         });
+    }
+
+    private boolean recordAudioGranted() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean foregroundForMicrophone() {
+        return activityResumed && !getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    private boolean canOfferMicrophone() {
+        return AudioCapability.canOfferMicrophone(preferences.getBoolean(MICROPHONE_FALLBACK, false),
+                foregroundForMicrophone(), !isFinishing() && !isDestroyed() && modelAudio && recordAudioGranted()
+                        && ScreenCaptureService.isActive() && !reviewingAccess && !"web".equals(accessMode())
+                        && canStartAnalysis(), playbackObservation);
+    }
+
+    private boolean microphoneCaptureAllowed(AnalysisProvider.RequestScope request) {
+        return microphoneCapture == request && foregroundForMicrophone()
+                && preferences.getBoolean(MICROPHONE_FALLBACK, false);
+    }
+
+    private void confirmMicrophoneFallback() {
+        if (microphoneOffer != null) return;
+        AlertDialog offer = new AlertDialog.Builder(this)
+                .setTitle(R.string.audio_microphone_title)
+                .setMessage(getString(R.string.audio_microphone_message, AUDIO_SECONDS))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.audio_microphone_allow_once, (dialog, which) -> {
+                    if (microphoneOffer == dialog) transcribeAuthorizedScreen(ScreenCaptureService.AudioSource.MICROPHONE);
+                })
+                .create();
+        offer.setOnDismissListener(dialog -> {
+            if (microphoneOffer == dialog) microphoneOffer = null;
+        });
+        microphoneOffer = offer;
+        offer.show();
+    }
+
+    private void dismissMicrophoneOffer() {
+        AlertDialog offer = microphoneOffer;
+        microphoneOffer = null;
+        if (offer != null) offer.dismiss();
+    }
+
+    private JSONObject audioCapabilitySnapshot() throws JSONException {
+        boolean microphoneEnabled = preferences.getBoolean(MICROPHONE_FALLBACK, false);
+        AudioCapability.Status capability = AudioCapability.evaluate(!"web".equals(accessMode()), modelAudio,
+                ScreenCaptureService.isActive(), recordAudioGranted(), playbackChecking, microphoneEnabled,
+                playbackObservation);
+        return new JSONObject().put("status", capability.state).put("reason", capability.reason)
+                .put("microphoneFallback", microphoneEnabled).put("microphoneRecording", microphoneCapture != null);
     }
 
     private void askTextQuestion(String question, String context) {
@@ -700,7 +904,7 @@ public final class ProbeActivity extends Activity {
         }
         clearAnalysisRetry(true);
         if (question.isEmpty()) {
-            finishAnalysis("请先输入问题。", true, !showInWindow);
+            finishAnalysis(getString(R.string.analysis_question_required), true, !showInWindow);
             return;
         }
         AnalysisProvider.Profile profile = profileForCapture(!showInWindow);
@@ -717,12 +921,12 @@ public final class ProbeActivity extends Activity {
         if (showInWindow) {
             overlayQuestionRequest = request;
             audioSource = false;
-            showAnalysisText("正在回答…");
+            showAnalysisText(getString(R.string.analysis_answer_pending));
         } else {
-            publishAnalysisStatus(false, "正在回答…", true);
+            publishAnalysisStatus(false, getString(R.string.analysis_answer_pending), true);
         }
         submitAnalysis(request, profile, analysisSource,
-                () -> AnalysisProvider.askTextResult(profile, question, context, request), "问答无法启动，请重试。");
+                () -> AnalysisProvider.askTextResult(profile, question, context, request));
     }
 
     private AnalysisProvider.Profile profileForCapture() {
@@ -733,17 +937,13 @@ public final class ProbeActivity extends Activity {
         try {
             AnalysisProvider.Profile profile = AnalysisProvider.load(this);
             if (profile.endpoint.isEmpty() || profile.model.isEmpty()) {
-                throw new IOException("请先在「模型与 API 设置」填写服务地址和模型。");
+                throw new IOException(getString(R.string.analysis_model_required));
             }
             return profile;
         } catch (IOException error) {
-            finishAnalysis(error.getMessage(), true, textQuestion);
+            finishAnalysis(LocalizedFailure.message(this, error), true, textQuestion);
             return null;
         }
-    }
-
-    private interface AnalysisWork {
-        AnalysisProvider.AnalysisResult run() throws IOException;
     }
 
     private void startAnalysisStream(AnalysisProvider.RequestScope request, boolean textQuestion,
@@ -777,78 +977,71 @@ public final class ProbeActivity extends Activity {
     }
 
     private void submitAnalysis(AnalysisProvider.RequestScope request, AnalysisProvider.Profile profile,
-            AnalysisHistory.Source source, AnalysisWork work, String rejectedMessage) {
-        try {
-            analysisWorker.execute(() -> {
-                try {
-                    AnalysisProvider.AnalysisResult result = work.run();
-                    runOnUiThread(() -> completeAnalysis(request, profile, source, result));
-                } catch (IOException error) {
-                    runOnUiThread(() -> failAnalysis(request, error.getMessage()));
-                }
-            });
-        } catch (RejectedExecutionException ignored) {
-            failAnalysis(request, rejectedMessage);
+            AnalysisHistory.Source source, AnalysisJob.Work work) {
+        if (analysisRequest != request || isFinishing() || isDestroyed()) return;
+        AnalysisJob job = new AnalysisJob(this, request, source, profile);
+        boolean fromWindow = source == AnalysisHistory.Source.WINDOW_IMAGE || source == AnalysisHistory.Source.WINDOW_AUDIO
+                || source == AnalysisHistory.Source.QUESTION && overlayQuestionRequest == request;
+        if (fromWindow && OverlayService.protection() == CAPTURE_SKIPPED) {
+            boolean usesProjection = source == AnalysisHistory.Source.WINDOW_AUDIO
+                    || source == AnalysisHistory.Source.WINDOW_IMAGE && !rootAnalysis;
+            if (!OverlayService.submitAnalysis(job, work, mediaProjectionHold, usesProjection,
+                    floatingCardListener.readState())) {
+                failAnalysis(request, getString(R.string.analysis_job_unavailable));
+                return;
+            }
+            AnalysisStream stream = analysisStream;
+            windowRetry = stream == null ? null : stream.retry;
+            stopAnalysisStream();
+            analysisRequest = null;
+            analysisSource = null;
+            overlayQuestionRequest = null;
+            mediaProjectionHold = null;
+            rootAnalysis = false;
+            analysisPending = false;
+            pushState();
+            return;
         }
+        analysisJob = job;
+        job.start(work, new AnalysisJob.Owner() {
+            @Override public boolean completed(AnalysisJob finished, AnalysisProvider.AnalysisResult result) {
+                return completeAnalysis(finished, source, result);
+            }
+
+            @Override public void failed(AnalysisJob finished, String message) {
+                if (analysisJob == finished) failAnalysis(finished.request, message);
+            }
+        });
     }
 
     private void failAnalysis(AnalysisProvider.RequestScope request, String message) {
         if (analysisRequest == request) {
             boolean textQuestion = analysisSource == AnalysisHistory.Source.QUESTION && overlayQuestionRequest != request;
             analysisRetry = stopAnalysisStream();
+            analysisJob = null;
             overlayQuestionRequest = null;
             analysisRequest = null;
             analysisSource = null;
+            rootAnalysis = false;
             releaseMediaProjectionHold();
             finishAnalysis(message, true, textQuestion);
         }
     }
 
-    private void completeAnalysis(AnalysisProvider.RequestScope request, AnalysisProvider.Profile profile,
-            AnalysisHistory.Source source, AnalysisProvider.AnalysisResult result) {
-        if (analysisRequest != request || isDestroyed()) {
-            return;
-        }
+    private boolean completeAnalysis(AnalysisJob job, AnalysisHistory.Source source,
+            AnalysisProvider.AnalysisResult result) {
+        if (analysisJob != job || analysisRequest != job.request || isDestroyed()) return false;
         stopAnalysisStream();
+        analysisJob = null;
         analysisRequest = null;
         analysisSource = null;
+        rootAnalysis = false;
         releaseMediaProjectionHold();
-        boolean textQuestion = source == AnalysisHistory.Source.QUESTION && overlayQuestionRequest != request;
+        boolean textQuestion = source == AnalysisHistory.Source.QUESTION && overlayQuestionRequest != job.request;
         overlayQuestionRequest = null;
-        if (result.answer == null || result.answer.trim().isEmpty()) {
-            finishAnalysis(result.answer, true, textQuestion);
-            return;
-        }
-        long timestamp = System.currentTimeMillis();
-        String question = result.question == null ? "" : result.question.trim();
-        finishAnalysis(result.answer, false, textQuestion);
-        try {
-            localDataWorker.execute(() -> {
-                try {
-                    history.append(timestamp, source, question, profile, result);
-                } catch (RuntimeException error) {
-                    Log.w(TAG, "Unable to store local analysis history");
-                }
-                pushState();
-            });
-        } catch (RejectedExecutionException ignored) {
-            Log.w(TAG, "Local analysis history worker is unavailable");
-        }
-    }
-
-    private void stopSubtitleSession() {
-        AnalysisProvider.RequestScope request = subtitleRequest;
-        subtitleRequest = null;
-        subtitleActive = false;
-        subtitlePending = false;
-        subtitleQueued = null;
-        if (subtitleText.length() == 0) {
-            subtitleShown = false;
-        }
-        if (request != null) {
-            ScreenCaptureService.stopSubtitles();
-            request.cancel();
-        }
+        boolean empty = result.answer == null || result.answer.trim().isEmpty();
+        finishAnalysis(result.answer, empty, textQuestion);
+        return !empty;
     }
 
     private void cancelMediaWork() {
@@ -862,17 +1055,27 @@ public final class ProbeActivity extends Activity {
     }
 
     private void cancelMediaWork(boolean includeTextQuestion) {
-        stopSubtitleSession();
+        cancelMediaWork(includeTextQuestion, false);
+    }
+
+    private void cancelMediaWork(boolean includeTextQuestion, boolean projectionOnly) {
         pendingAudioAfterPermission = false;
         pendingSubtitlesAfterPermission = false;
+        if (projectionOnly && rootAnalysis) return;
+        dismissMicrophoneOffer();
+        playbackChecking = false;
+        microphoneCapture = null;
         clearAnalysisRetry(includeTextQuestion);
         boolean textQuestion = analysisSource == AnalysisHistory.Source.QUESTION && overlayQuestionRequest == null;
         if (analysisRequest != null && (includeTextQuestion || !textQuestion)) {
-            analysisRequest.cancel();
+            if (analysisJob == null) analysisRequest.cancel();
+            else analysisJob.cancel();
+            analysisJob = null;
             stopAnalysisStream();
             overlayQuestionRequest = null;
             analysisRequest = null;
             analysisSource = null;
+            rootAnalysis = false;
             releaseMediaProjectionHold();
             analysisPending = false;
             analysisFailed = true;
@@ -881,7 +1084,7 @@ public final class ProbeActivity extends Activity {
                 analysisShown = false;
                 analysisResult = "";
             }
-            publishAnalysisStatus(true, "已取消本次分析。", textQuestion);
+            publishAnalysisStatus(true, getString(R.string.analysis_cancelled), textQuestion);
         }
     }
 
@@ -897,7 +1100,7 @@ public final class ProbeActivity extends Activity {
             if (granted) {
                 startAuthorizedSubtitles();
             } else {
-                updateStatus("没有麦克风权限，无法开启实时字幕。");
+                updateStatus(getString(R.string.captions_audio_permission));
             }
             return;
         }
@@ -908,7 +1111,7 @@ public final class ProbeActivity extends Activity {
         if (granted) {
             transcribeAuthorizedScreen();
         } else {
-            finishAnalysis("没有麦克风权限，无法听取屏幕声音。", true);
+            finishAnalysis(getString(R.string.analysis_audio_permission), true);
         }
     }
 
@@ -924,7 +1127,7 @@ public final class ProbeActivity extends Activity {
         }
         String message = displayAnalysisText(text);
         if (message.isEmpty()) {
-            message = "分析服务没有返回可显示的内容。";
+            message = getString(R.string.analysis_empty_reply);
             analysisFailed = true;
         }
         Log.i(TAG, "Analysis finished failed=" + analysisFailed + " chars=" + message.length());
@@ -935,7 +1138,7 @@ public final class ProbeActivity extends Activity {
         }
     }
 
-    private static String displayAnalysisText(String text) {
+    static String displayAnalysisText(String text) {
         String message = text == null ? "" : text.trim();
         return message.length() > ANALYSIS_MAX_CHARS
                 ? TextBoundaries.prefix(message, ANALYSIS_MAX_CHARS) + "…" : message;
@@ -966,20 +1169,25 @@ public final class ProbeActivity extends Activity {
         pushState();
     }
 
+    private boolean analysisBusy() {
+        return analysisPending || OverlayService.analysisBusy();
+    }
+
     private boolean canStartAnalysis() {
-        return !analysisPending && !subtitleActive;
+        return !analysisBusy() && !ScreenCaptureService.CAPTIONS.snapshot().active;
     }
 
     private boolean hasSubtitleContent() {
-        return subtitleActive || subtitleText.length() > 0;
+        LiveCaptions.Snapshot captions = ScreenCaptureService.CAPTIONS.snapshot();
+        return captions.active || !captions.text.isEmpty();
     }
 
     private boolean canSwapContent() {
-        return !analysisPending && (!analysisResult.isEmpty() || hasSubtitleContent());
+        return !analysisBusy() && (!analysisResult.isEmpty() || hasSubtitleContent());
     }
 
     private void toggleAnalysisView() {
-        if (overlayWindow.view() == null || !canSwapContent()) {
+        if (OverlayService.view() == null || !canSwapContent()) {
             return;
         }
         if (subtitleShown) {
@@ -996,25 +1204,25 @@ public final class ProbeActivity extends Activity {
     }
 
     private void toggleSubtitles() {
-        if (subtitleActive) {
-            stopSubtitleSession();
+        if (ScreenCaptureService.CAPTIONS.snapshot().active) {
+            ScreenCaptureService.CAPTIONS.stop();
             redrawOverlay();
-            updateStatus("实时字幕已停止。");
+            updateStatus(getString(R.string.captions_stopped));
             return;
         }
-        authorizeMedia("在字幕开启期间读取系统播放的音频", this::startAuthorizedSubtitles);
+        authorizeMedia(getString(R.string.captions_access_audio), this::startAuthorizedSubtitles);
     }
 
     private void startAuthorizedSubtitles() {
-        if (analysisPending) {
+        if (analysisBusy() || ScreenCaptureService.CAPTIONS.snapshot().active) {
             return;
         }
         if (!modelAudio) {
-            finishAnalysis("当前模型没有开启音频输入，请到「模型与 API 设置」里打开。", true);
+            finishAnalysis(getString(R.string.analysis_audio_input_disabled), true);
             return;
         }
         if (!ScreenCaptureService.isActive()) {
-            finishAnalysis("请先回到主界面点「授权屏幕分析」。", true);
+            finishAnalysis(getString(R.string.analysis_projection_required), true);
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -1026,33 +1234,26 @@ public final class ProbeActivity extends Activity {
         if (profile == null) {
             return;
         }
-        AnalysisProvider.RequestScope request = new AnalysisProvider.RequestScope();
-        subtitleRequest = request;
-        Log.i(TAG, "Subtitles start, chunk=" + SUBTITLE_CHUNK_SECONDS + "s");
-        clearAnalysisRetry(true);
-        subtitleText.setLength(0);
-        captionPreview = "";
-        subtitleShown = true;
-        analysisShown = false;
-        subtitleActive = true;
-        FloatingCard shown = overlayWindow.view();
-        if (shown != null) shown.followSubtitle();
-        ScreenCaptureService.startSubtitles(SUBTITLE_CHUNK_SECONDS, new ScreenCaptureService.SubtitleCallback() {
-            @Override
-            public void onChunk(byte[] wav) {
-                dispatchChunk(request, profile, wav);
-            }
+        if (ScreenCaptureService.CAPTIONS.start(this, profile, OverlayService.view() != null)) {
+            clearAnalysisRetry(true);
+            subtitleShown = true;
+            analysisShown = false;
+            FloatingCard card = OverlayService.view();
+            if (card != null) card.followSubtitle();
+            redrawOverlay();
+            updateStatus(getString(R.string.captions_started));
+        }
+    }
 
-            @Override
-            public void onError(String message) {
-                if (subtitleRequest == request) {
-                    stopSubtitleSession();
-                    finishAnalysis(message, true);
-                }
-            }
-        });
+    private void onCaptionsChanged() {
+        LiveCaptions.Snapshot captions = ScreenCaptureService.CAPTIONS.snapshot();
+        if (!captions.active && captions.text.isEmpty()) subtitleShown = false;
+        if (!captions.error.isEmpty()) {
+            finishAnalysis(captions.error, true);
+            return;
+        }
         redrawOverlay();
-        updateStatus("实时字幕已开启，设备播放的声音会分段发送给所选服务。");
+        pushState();
     }
 
     private String accessMode() {
@@ -1066,7 +1267,7 @@ public final class ProbeActivity extends Activity {
     private void authorizeAccess(String action, boolean localPreview, Runnable onAllowed) {
         String access = accessMode();
         if ("web".equals(access)) {
-            updateStatus("当前对话只能联网搜索。请先切换对话权限。");
+            updateStatus(getString(R.string.access_search_only));
             return;
         }
         if (!"review".equals(access)) {
@@ -1074,7 +1275,7 @@ public final class ProbeActivity extends Activity {
             return;
         }
         if (!activityResumed) {
-            updateStatus("自动审查需要确认时，请回到 Serans-ATE 发起这项操作。");
+            updateStatus(getString(R.string.access_confirm_in_app));
             return;
         }
         if (reviewingAccess || !canStartAnalysis()) {
@@ -1085,7 +1286,7 @@ public final class ProbeActivity extends Activity {
             return;
         }
         reviewingAccess = true;
-        updateStatus("正在审查权限请求…");
+        updateStatus(getString(R.string.access_reviewing));
         AnalysisProvider.RequestScope scope = new AnalysisProvider.RequestScope();
         accessReview = scope;
         analysisWorker.execute(() -> {
@@ -1115,25 +1316,25 @@ public final class ProbeActivity extends Activity {
                     return;
                 }
                 if (denied || !activityResumed) {
-                    updateStatus(denied ? "模型拒绝了本次访问请求。" : "回到 Serans-ATE 后可重新发起。");
+                    updateStatus(denied ? getString(R.string.access_review_rejected) : getString(R.string.access_review_retry));
                     return;
                 }
                 if (approved) {
                     onAllowed.run();
                     return;
                 }
-                updateStatus("本次访问需要你的确认。");
+                updateStatus(getString(R.string.access_confirmation_required));
                 new AlertDialog.Builder(this)
-                        .setTitle("确认本次访问")
-                        .setMessage(action + (localPreview ? "，内容仅在本机显示。"
-                                : "。获取的内容会发送给你选择的模型服务。"))
-                        .setNegativeButton("取消", (dialog, which) -> updateStatus("已取消本次访问。"))
-                        .setPositiveButton("仅此次允许", (dialog, which) -> {
+                        .setTitle(getString(R.string.access_confirm_title))
+                        .setMessage(getString(localPreview ? R.string.access_local_preview_message
+                                : R.string.access_model_capture_message, action))
+                        .setNegativeButton(android.R.string.cancel, (dialog, which) -> updateStatus(getString(R.string.access_confirm_cancelled)))
+                        .setPositiveButton(getString(R.string.access_allow_once), (dialog, which) -> {
                             if ("review".equals(accessMode())) {
                                 onAllowed.run();
                             }
                         })
-                        .setOnCancelListener(dialog -> updateStatus("已取消本次访问。"))
+                        .setOnCancelListener(dialog -> updateStatus(getString(R.string.access_confirm_cancelled)))
                         .show();
             });
         });
@@ -1170,20 +1371,20 @@ public final class ProbeActivity extends Activity {
     }
 
     private enum DiagnosticEvent {
-        WORKSPACE_GRANTED("已更新工作区授权"),
-        CAPTURE_OBSCURED("屏幕采集画面超过三分之二接近纯黑"),
-        REVIEW_UNFINISHED("权限审查请求未完成"),
-        REVIEW_COMPLETE("已收到权限审查结果"),
-        BROWSER_SEARCH("已打开浏览器搜索"),
-        API_SEARCH_COMPLETE("DeepSeek 联网搜索请求已结束"),
-        WORKSPACE_COPY("已保存一份工作区文档副本"),
-        PROTECTION_UNAVAILABLE("系统未提供小窗要求的截屏保护"),
-        COMPATIBILITY_OPEN("兼容小窗已开启"),
-        STRICT_OPEN("隐私小窗已开启");
+        WORKSPACE_GRANTED(R.string.diagnostic_workspace_granted),
+        CAPTURE_OBSCURED(R.string.diagnostic_capture_obscured),
+        REVIEW_UNFINISHED(R.string.diagnostic_review_unfinished),
+        REVIEW_COMPLETE(R.string.diagnostic_review_complete),
+        BROWSER_SEARCH(R.string.diagnostic_browser_search),
+        API_SEARCH_COMPLETE(R.string.diagnostic_api_search),
+        WORKSPACE_COPY(R.string.diagnostic_workspace_copy),
+        PROTECTION_UNAVAILABLE(R.string.diagnostic_protection_unavailable),
+        COMPATIBILITY_OPEN(R.string.diagnostic_compatibility_open),
+        STRICT_OPEN(R.string.diagnostic_strict_open);
 
-        final String label;
+        final int label;
 
-        DiagnosticEvent(String label) {
+        DiagnosticEvent(int label) {
             this.label = label;
         }
     }
@@ -1197,7 +1398,7 @@ public final class ProbeActivity extends Activity {
             try {
                 item.put("at", System.currentTimeMillis());
                 item.put("code", event.name());
-                item.put("event", event.label);
+                item.put("event", getString(event.label));
                 diagnostics.put(item);
             } catch (JSONException ignored) {
                 // Fixed keys and a local message.
@@ -1215,12 +1416,16 @@ public final class ProbeActivity extends Activity {
             app.put("signingFingerprintSha256", signingFingerprint);
             JSONObject backends = privacySessions.snapshot();
             boolean permission = Settings.canDrawOverlays(this);
-            int protection = permission ? overlayWindow.protection() : CAPTURE_NONE;
+            int protection = permission ? OverlayService.protection() : CAPTURE_NONE;
             String recent = overlayFailure;
             JSONObject overlayReport = new JSONObject();
             overlayReport.put("mode", protection == CAPTURE_SKIPPED ? "excluded"
                     : protection == CAPTURE_SECURE ? "secure" : "off");
             overlayReport.put("overlayAllowed", permission);
+            OverlayEntrance.Mode entrance = OverlayEntrance.read(preferences);
+            overlayReport.put("entrance", entrance.id);
+            overlayReport.put("entranceFallback", OverlayService.entranceFallback(this, entrance));
+            overlayReport.put("entranceAttachFailures", preferences.getInt(OverlayService.ENTRANCE_FAILURES, 0));
             overlayReport.put("hiddenApi", hiddenApiStatus);
             overlayReport.put("backend", backends.optString("selected"));
             overlayReport.put("sessionReady", backends.optBoolean("sessionReady"));
@@ -1230,6 +1435,7 @@ public final class ProbeActivity extends Activity {
             report.put("schema", 1);
             report.put("app", app);
             report.put("overlay", overlayReport);
+            report.put("audioCapability", audioCapabilitySnapshot());
             CrashReports.Record crash = lastCrash;
             report.put("crash", crash == null ? JSONObject.NULL : crash.toJson());
             synchronized (diagnostics) {
@@ -1310,7 +1516,7 @@ public final class ProbeActivity extends Activity {
 
     private void openWebSearch(String query) {
         if (!isWebSearchEnabled() || query.isEmpty()) {
-            updateStatus(isWebSearchEnabled() ? "请先输入要搜索的内容。" : "联网搜索已在设置中关闭。");
+            updateStatus(isWebSearchEnabled() ? getString(R.string.search_query_required) : getString(R.string.search_disabled));
             return;
         }
         Uri url = Uri.parse("https://www.bing.com/search").buildUpon()
@@ -1364,8 +1570,8 @@ public final class ProbeActivity extends Activity {
                         links.add(hits.optJSONObject(i).optString("url"));
                     }
                 } catch (IOException error) {
-                    result = searchState(null, false,
-                            error.getMessage() == null ? "搜索暂时失败，请重试。" : error.getMessage());
+                    String message = LocalizedFailure.message(this, error);
+                    result = searchState(null, false, message == null ? getString(R.string.search_failed) : message);
                 }
                 synchronized (searchLock) {
                     if (searchRequest != request) {
@@ -1388,7 +1594,7 @@ public final class ProbeActivity extends Activity {
         try {
             startActivity(intent);
         } catch (RuntimeException error) {
-            updateStatus("系统找不到这个入口。");
+            updateStatus(getString(R.string.system_entry_missing));
         }
     }
 
@@ -1398,7 +1604,7 @@ public final class ProbeActivity extends Activity {
         }
         String access = accessMode();
         if ("web".equals(access)) {
-            updateStatus("当前对话只能联网搜索。");
+            updateStatus(getString(R.string.access_search_only_short));
             return;
         }
         boolean write = "full".equals(access);
@@ -1425,23 +1631,23 @@ public final class ProbeActivity extends Activity {
             labels[i] = entries.optJSONObject(i).optString("name");
         }
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-                .setTitle(selected ? grant.optString("label", "工作区") : "授权工作区")
-                .setNegativeButton("完成", (view, which) -> pushState())
-                .setNeutralButton("选择目录", (view, which) -> {
+                .setTitle(selected ? grant.optString("label", getString(R.string.workspace_title)) : getString(R.string.workspace_grant))
+                .setNegativeButton(getString(R.string.native_done), (view, which) -> pushState())
+                .setNeutralButton(getString(R.string.workspace_choose_folder), (view, which) -> {
                     workspaceWriteRequested = write;
                     try {
                         startActivityForResult(workspace.pickDirectory(write), WORKSPACE_CONSENT);
                     } catch (RuntimeException error) {
-                        updateStatus("系统找不到文件选择器。");
+                        updateStatus(getString(R.string.workspace_file_picker_missing));
                     }
                 });
         if (selected) {
-            dialog.setPositiveButton("撤销授权", (view, which) -> {
+            dialog.setPositiveButton(getString(R.string.workspace_revoke), (view, which) -> {
                 attachedDocument = null;
                 localDataWorker.execute(() -> {
                     try {
                         workspace.revoke();
-                        runOnUiThread(() -> updateStatus("已撤销工作区授权。"));
+                        runOnUiThread(() -> updateStatus(getString(R.string.workspace_revoked)));
                     } catch (IOException error) {
                         runOnUiThread(() -> updateStatus(error.getMessage()));
                     }
@@ -1449,7 +1655,7 @@ public final class ProbeActivity extends Activity {
             });
         }
         if (count == 0) {
-            dialog.setMessage(selected ? "该目录没有可预览的文本文件。" : "通过 Android 文件选择器授权一个目录。");
+            dialog.setMessage(selected ? getString(R.string.workspace_no_text) : getString(R.string.workspace_choose_system));
         } else {
             dialog.setItems(labels, (view, index) -> {
                 JSONObject item = entries.optJSONObject(index);
@@ -1472,7 +1678,7 @@ public final class ProbeActivity extends Activity {
             }
         });
         if ("review".equals(access)) {
-            authorizeAccess("读取你选中的一份工作区文档", true, open);
+            authorizeAccess(getString(R.string.workspace_read_single), true, open);
         } else {
             open.run();
         }
@@ -1485,13 +1691,13 @@ public final class ProbeActivity extends Activity {
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
                 .setTitle(name)
                 .setMessage(contents)
-                .setNegativeButton("返回", (view, which) -> openWorkspace())
-                .setPositiveButton("随下次提问发送", (view, which) -> {
+                .setNegativeButton(getString(R.string.native_back), (view, which) -> openWorkspace())
+                .setPositiveButton(getString(R.string.workspace_attach_next), (view, which) -> {
                     attachedDocument = "用户提供的文档内容：\n" + TextBoundaries.prefix(contents, 2300);
-                    updateStatus("已附加文档片段。发送下一条文字提问时会一并发送给模型。");
+                    updateStatus(getString(R.string.workspace_attached));
                 });
         if (writable) {
-            dialog.setNeutralButton("编辑副本", (view, which) -> editDocumentCopy(name, contents));
+            dialog.setNeutralButton(getString(R.string.workspace_edit_copy), (view, which) -> editDocumentCopy(name, contents));
         }
         dialog.show();
     }
@@ -1507,9 +1713,9 @@ public final class ProbeActivity extends Activity {
         int extension = name.lastIndexOf('.');
         String stem = extension > 0 ? name.substring(0, extension) : name;
         String copy = TextBoundaries.prefix(stem, 40) + "-Serans-" + System.currentTimeMillis() + ".txt";
-        new AlertDialog.Builder(this).setTitle("编辑文本副本").setView(input)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("保存副本", (view, which) -> {
+        new AlertDialog.Builder(this).setTitle(getString(R.string.workspace_edit_text_copy)).setView(input)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(getString(R.string.workspace_save_copy), (view, which) -> {
                     String output = input.getText().toString();
                     localDataWorker.execute(() -> {
                         if (!"full".equals(accessMode())) {
@@ -1518,7 +1724,7 @@ public final class ProbeActivity extends Activity {
                         try {
                             workspace.saveNewText(copy, output);
                             addDiagnostic(DiagnosticEvent.WORKSPACE_COPY);
-                            runOnUiThread(() -> updateStatus("已保存 " + copy));
+                            runOnUiThread(() -> updateStatus(getString(R.string.workspace_saved, copy)));
                         } catch (IOException | JSONException error) {
                             runOnUiThread(() -> updateStatus(error.getMessage()));
                         }
@@ -1528,15 +1734,15 @@ public final class ProbeActivity extends Activity {
 
     private void launchMediaMode(String mode, String question) {
         if ("web".equals(accessMode())) {
-            updateStatus("当前对话只能联网搜索。请先切换对话权限。");
+            updateStatus(getString(R.string.access_search_only));
             return;
         }
-        if ("captions".equals(mode) && subtitleActive) {
+        if ("captions".equals(mode) && ScreenCaptureService.CAPTIONS.snapshot().active) {
             toggleSubtitles();
             return;
         }
-        if (!ScreenCaptureService.isActive()) {
-            updateStatus("识图、听音和字幕需要单独授权。请进入「分析」，点「授权屏幕共享」。");
+        if (!ScreenCaptureService.isActive() && !("vision".equals(mode) && SCREEN_ROOT.equals(screenCaptureBackend()))) {
+            updateStatus(getString(R.string.analysis_share_required));
             return;
         }
         switch (mode) {
@@ -1547,7 +1753,7 @@ public final class ProbeActivity extends Activity {
                 transcribeScreen();
                 break;
             case "captions":
-                if (overlayWindow.protection() != CAPTURE_NONE || !privacySessions.canDisplayStrict()) {
+                if (OverlayService.protection() != CAPTURE_NONE || !privacySessions.canDisplayStrict()) {
                     toggleSubtitles();
                 } else {
                     captionsOnOpen = true;
@@ -1559,83 +1765,8 @@ public final class ProbeActivity extends Activity {
         }
     }
 
-    private void dispatchChunk(AnalysisProvider.RequestScope request, AnalysisProvider.Profile profile, byte[] wav) {
-        if (subtitleRequest != request || !ScreenCaptureService.isActive()) {
-            return;
-        }
-        if (subtitlePending) {
-            subtitleQueued = wav;
-            return;
-        }
-        subtitlePending = true;
-        final String context = tail(subtitleText, 240);
-        try {
-            analysisWorker.execute(() -> {
-                if (request.isCancelled()) {
-                    return;
-                }
-                String line;
-                try {
-                    AnalysisProvider.AnalysisResult result =
-                            AnalysisProvider.transcribeChunkResult(profile, wav, context, request);
-                    line = result.answer;
-                    recordUsageOnly(profile, result);
-                } catch (IOException error) {
-                    runOnUiThread(() -> {
-                        if (subtitleRequest == request) {
-                            stopSubtitleSession();
-                            finishAnalysis(error.getMessage(), true);
-                        }
-                    });
-                    return;
-                }
-                final String text = line;
-                runOnUiThread(() -> {
-                    if (subtitleRequest != request || !ScreenCaptureService.isActive()) {
-                        return;
-                    }
-                    subtitlePending = false;
-                    if (!SubtitleStore.isBlank(text)) {
-                        String clean = text.trim().replace('\n', ' ');
-                        if (subtitleText.length() > 0) {
-                            subtitleText.append('\n');
-                        }
-                        subtitleText.append(clean);
-                        int removed = subtitleText.length() - SUBTITLE_MAX_CHARS;
-                        if (removed > 0) {
-                            // A UTF-16 offset must leave the first retained character intact.
-                            if (Character.isLowSurrogate(subtitleText.charAt(removed))) {
-                                removed++;
-                            }
-                            subtitleText.delete(0, removed);
-
-                        }
-                        long timestamp = System.currentTimeMillis();
-                        localDataWorker.execute(() -> SubtitleStore.append(this, timestamp, clean));
-                        captionPreview = tail(subtitleText, 3000);
-                        pushState();
-                        if (subtitleShown) {
-                            redrawOverlay();
-                        }
-                    }
-                    byte[] next = subtitleQueued;
-                    subtitleQueued = null;
-                    if (next != null && subtitleActive) {
-                        dispatchChunk(request, profile, next);
-                    }
-                });
-            });
-        } catch (RejectedExecutionException ignored) {
-            subtitlePending = false;
-        }
-    }
-
-    private static String tail(StringBuilder text, int limit) {
-        return TextBoundaries.suffix(text, limit).trim();
-    }
-
     private void resetOverlayScroll() {
-        FloatingCard shown = overlayWindow.view();
+        FloatingCard shown = OverlayService.view();
         if (shown != null) {
             shown.resetScroll();
         }
@@ -1646,7 +1777,7 @@ public final class ProbeActivity extends Activity {
     }
 
     private void redrawOverlay() {
-        FloatingCard shown = overlayWindow.view();
+        FloatingCard shown = OverlayService.view();
         if (shown != null) shown.drawCard();
     }
 
@@ -1676,14 +1807,14 @@ public final class ProbeActivity extends Activity {
     private void openPrivacyEntryIfResumed() {
         if (!activityResumed || !privacyEntryPending) return;
         privacyEntryPending = false;
-        FloatingCard shown = overlayWindow.view();
+        FloatingCard shown = OverlayService.view();
         if (shown == null || shown.isCompatibility() || !shown.isAttachedToWindow()) {
             requestPrivacyWindow(false);
         }
     }
 
     void showOverlay(String mode) {
-        showOverlay(mode, false);
+        showOverlay(false, null);
     }
 
     private void requestPrivacyWindow(boolean expandImmediately) {
@@ -1691,15 +1822,15 @@ public final class ProbeActivity extends Activity {
             return;
         }
         if (!Settings.canDrawOverlays(this) || privacySessions.canDisplayStrict()) {
-            showOverlay("skip", expandImmediately);
+            showOverlay(expandImmediately, null);
             return;
         }
         if (!activityResumed) {
-            android.widget.Toast.makeText(this, "请先在 SERANS-ATE 中开启严格小窗会话。", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(this, getString(R.string.privacy_start_in_app), android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
-        if (ScreenCaptureService.isActive() || analysisPending || reviewingAccess) {
-            updateStatus("请先结束 SERANS-ATE 的屏幕共享或当前分析，再开启严格小窗会话。");
+        if (ScreenCaptureService.isActive() || analysisBusy() || reviewingAccess) {
+            updateStatus(getString(R.string.privacy_stop_media_first));
             return;
         }
         updateStatus(null);
@@ -1711,13 +1842,23 @@ public final class ProbeActivity extends Activity {
     }
 
     private void openMagisk() {
+        openMagisk(false);
+    }
+
+    private void openMagisk(boolean forScreenCapture) {
+        if (forScreenCapture && (!activityResumed || !SCREEN_ROOT.equals(screenCaptureBackend()))) return;
         Intent manager = magiskLaunchIntent();
         if (manager == null) {
             rootManagerAvailable = false;
-            updateStatus("请在手机上手动打开 Root 管理器，再为 serans-ate 授权。");
+            updateStatus(getString(R.string.privacy_root_manual_grant));
             return;
         }
-        openDeviceSettings(manager);
+        try {
+            startActivity(manager);
+            if (forScreenCapture) refreshScreenRootOnResume = true;
+        } catch (RuntimeException error) {
+            updateStatus(getString(R.string.screen_root_manager_open_failed));
+        }
     }
 
     private void switchPrivacyBackend(PrivacyBackend.Kind backend) {
@@ -1730,18 +1871,18 @@ public final class ProbeActivity extends Activity {
                 closeOverlay();
             }
         };
-        if (overlayWindow.view() != null) {
-            new AlertDialog.Builder(this).setTitle("切换会关闭小窗")
-                    .setMessage("切换后会结束旧会话。确认后可以用新后端重新打开小窗。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("关闭并切换", (dialog, which) -> apply.run())
+        if (OverlayService.view() != null) {
+            new AlertDialog.Builder(this).setTitle(getString(R.string.privacy_switch_title))
+                    .setMessage(getString(R.string.privacy_switch_message))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(getString(R.string.privacy_switch_confirm), (dialog, which) -> apply.run())
                     .show();
         } else {
             apply.run();
         }
     }
 
-    private void showOverlay(String mode, boolean expandImmediately) {
+    private void showOverlay(boolean expandImmediately, OverlayEntrance.Action action) {
         boolean startCaptions = captionsOnOpen;
         closeOverlay();
         captionsOnOpen = startCaptions;
@@ -1753,28 +1894,72 @@ public final class ProbeActivity extends Activity {
                 return;
             }
             openDeviceSettings(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
-            updateStatus("请先允许隐私小窗显示在其他应用上层。");
+            updateStatus(getString(R.string.privacy_overlay_required));
             return;
         }
         if (!privacySessions.canDisplayStrict()) {
-            updateStatus("请先使用所选后端启动严格小窗会话。");
+            updateStatus(getString(R.string.privacy_selected_session_required));
             return;
         }
-        attachOverlay(expandImmediately || captionsOnOpen ? OverlayForm.CARD : OverlayForm.BALL, false);
+        attachOverlay(expandImmediately || captionsOnOpen ? OverlayForm.CARD : OverlayForm.BALL, false, action);
     }
 
 
-    private final FloatingCard.Listener floatingCardListener = new FloatingCard.Listener() {
+    private final OverlayService.ActivityListener floatingCardListener = new OverlayService.ActivityListener() {
         @Override public FloatingCard.RenderState readState() {
             boolean canRetry = analysisShown && overlayAnalysisFailed && !subtitleShown
                     && analysisRetry != null && !analysisRetry.textQuestion;
             boolean streaming = analysisStream != null && !analysisStream.retry.textQuestion
                     && !analysisStream.visible.isEmpty();
-            return new FloatingCard.RenderState(subtitleText.toString(), analysisResult, note,
+            LiveCaptions.Snapshot captions = ScreenCaptureService.CAPTIONS.snapshot();
+            return new FloatingCard.RenderState(captions.text, analysisResult, note,
                     opacityPercent, PALETTES[paletteIndex], analysisPending, subtitleShown, analysisShown,
-                    overlayAnalysisFailed, subtitleActive, modelImage, modelAudio, audioSource, roundCorners,
+                    overlayAnalysisFailed, captions.active, modelImage, modelAudio, audioSource, roundCorners,
                     edgeHighlight, canStartAnalysis(), canSwapContent(), canRetry, streaming);
         }
+
+        @Override public void restoreWindowAnalysis(String answer, boolean failed, boolean audio, boolean partial) {
+            analysisRetry = failed && partial ? windowRetry : null;
+            windowRetry = null;
+            audioSource = audio;
+            finishAnalysis(answer, failed);
+        }
+
+        @Override public void analysisChanged() { pushState(); }
+
+        @Override public void openFromEntrance(OverlayEntrance.Action action) {
+            if (action == OverlayEntrance.Action.OPEN || !Settings.canDrawOverlays(ProbeActivity.this)
+                    || !privacySessions.canDisplayStrict()) {
+                requestPrivacyWindow(true);
+                return;
+            }
+            if (entranceMediaAvailable()) showOverlay(true, action);
+        }
+
+        @Override public void runEntranceAction(OverlayEntrance.Action action) {
+            if (!entranceMediaAvailable()) return;
+            boolean stoppingCaptions = action == OverlayEntrance.Action.CAPTIONS
+                    && ScreenCaptureService.CAPTIONS.snapshot().active;
+            if (!stoppingCaptions && !activityResumed) {
+                if ("review".equals(accessMode())) {
+                    finishAnalysis(getString(R.string.access_confirm_in_app), true);
+                    return;
+                }
+                if (action != OverlayEntrance.Action.ANALYZE
+                        && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    finishAnalysis(getString(R.string.overlay_entrance_audio_permission), true);
+                    return;
+                }
+            }
+            switch (action) {
+                case ANALYZE: act(FloatingCard.OverlayTouch.ANALYZE); break;
+                case CAPTIONS: act(FloatingCard.OverlayTouch.SUBTITLE); break;
+                case AUDIO: act(FloatingCard.OverlayTouch.AUDIO); break;
+                default: break;
+            }
+        }
+
+        @Override public void entranceChanged() { pushState(); }
 
         @Override public void close() { closeOverlay(); }
 
@@ -1789,14 +1974,8 @@ public final class ProbeActivity extends Activity {
             }
         }
 
-        @Override public void submitQuestion(String question, String context) {
-            askTextQuestion(question, context, true);
-        }
-
-        @Override public boolean activityResumed() { return activityResumed; }
-
-        @Override public void questionUnavailable() {
-            updateStatus("请回到 SERANS-ATE 后再输入追问。");
+        @Override public void openQuestion(FloatingCard card, String context) {
+            showFollowUp(card, context);
         }
 
         @Override public boolean excludeFromCapture(FloatingCard view) {
@@ -1814,7 +1993,7 @@ public final class ProbeActivity extends Activity {
         @Override public void surfaceReady(FloatingCard view) {
             if (captionsOnOpen) {
                 view.post(() -> {
-                    if (overlayWindow.owns(view) && captionsOnOpen) {
+                    if (OverlayService.owns(view) && captionsOnOpen) {
                         captionsOnOpen = false;
                         toggleSubtitles();
                     }
@@ -1824,16 +2003,17 @@ public final class ProbeActivity extends Activity {
 
         @Override public void framePresented(boolean compatibility) {
             updateStatus(compatibility
-                    ? "兼容小窗已开启。截图可能被系统拦截，录屏也可能出现黑块。"
-                    : "小窗已开启。截屏和录屏里不会出现它。");
+                    ? getString(R.string.privacy_compat_active)
+                    : getString(R.string.privacy_strict_active));
             addDiagnostic(compatibility ? DiagnosticEvent.COMPATIBILITY_OPEN : DiagnosticEvent.STRICT_OPEN);
         }
 
-        @Override public void suspended() { updateStatus("悬浮窗已暂停显示。"); }
+        @Override public void suspended() { updateStatus(getString(R.string.privacy_window_suspended)); }
 
         @Override public void detached() {
+            dismissFollowUp();
             resetOverlayState();
-            updateStatus("系统已关闭悬浮窗。");
+            updateStatus(getString(R.string.overlay_window_lost));
         }
 
         @Override public void lost(FloatingCard view, String code, String message) {
@@ -1841,48 +2021,62 @@ public final class ProbeActivity extends Activity {
         }
     };
 
-    private void attachOverlay(OverlayForm form, boolean compatibility) {
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        if (compatibility) {
-            flags |= WindowManager.LayoutParams.FLAG_SECURE;
-        }
-        WindowManager.LayoutParams window = new WindowManager.LayoutParams(
-                dp(FloatingCard.CARD_WIDTH), dp(FloatingCard.CARD_HEIGHT), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                flags, PixelFormat.TRANSLUCENT);
-        window.gravity = Gravity.TOP | Gravity.LEFT;
-        window.setFitInsetsTypes(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-        window.setFitInsetsIgnoringVisibility(true);
-        window.setTitle(getApplicationInfo().loadLabel(getPackageManager()));
-
-        overlayFailure = "";
-        FloatingCard view = new FloatingCard(this, overlayWindow, overlayPlacement,
-                floatingCardListener, window, form, compatibility);
-        island.setWindowOpen(true);
+    private void showFollowUp(FloatingCard card, String context) {
+        if (!OverlayService.owns(card) || followUp != null || !canStartAnalysis()) return;
         try {
-            overlayWindow.attach(view, getSystemService(WindowManager.class), window);
-            windowHandler.postDelayed(overlayPermissionCheck, 750L);
-        } catch (WindowManager.BadTokenException | SecurityException ex) {
-            overlayLost(view, "attach_failed", "系统暂时无法显示悬浮窗。");
+            followUp = FollowUpActivity.open(this,
+                    () -> ScreenCaptureService.CAPTIONS.snapshot().active ? R.string.overlay_question_stop_subtitles
+                            : analysisBusy() ? R.string.overlay_question_wait : 0,
+                    question -> windowHandler.postDelayed(() -> {
+                        if (followUp == null || !OverlayService.owns(card)) return;
+                        followUp = null;
+                        refreshOverlayPermission();
+                        if (!OverlayService.owns(card)) return;
+                        card.setVisibility(View.VISIBLE);
+                        if (question != null) {
+                            card.prepareForQuestionResult();
+                            askTextQuestion(question, context, true);
+                        }
+                    }, 350L));
+            card.setVisibility(View.INVISIBLE);
+            FollowUpActivity.Request opening = followUp;
+            windowHandler.postDelayed(() -> {
+                if (followUp != opening || !opening.isAwaitingLaunch()) return;
+                opening.cancel();
+                android.widget.Toast.makeText(this, R.string.overlay_question_unavailable,
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }, 2500L);
+        } catch (SecurityException failure) {
+            Log.w(TAG, "Unable to open follow-up editor", failure);
+            android.widget.Toast.makeText(this, R.string.overlay_question_unavailable,
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private boolean entranceMediaAvailable() {
+        return !isFinishing() && !isDestroyed() && !analysisBusy() && !reviewingAccess
+                && !projectionConsentPending && !ScreenCaptureService.isTransitioning();
+    }
+
+    private void attachOverlay(OverlayForm form, boolean compatibility) {
+        attachOverlay(form, compatibility, null);
+    }
+
+    private void attachOverlay(OverlayForm form, boolean compatibility, OverlayEntrance.Action action) {
+        overlayFailure = "";
+        if (!OverlayService.requestOpen(this, form, compatibility, action)) {
+            overlayLost(null, "attach_failed", getString(R.string.overlay_service_failed));
         }
     }
 
     private void refreshOverlayPermission() {
-        if (isFinishing() || isDestroyed()) {
-            return;
-        }
-        FloatingCard shown = overlayWindow.view();
-        if (shown != null && !Settings.canDrawOverlays(this)) {
-            overlayLost(shown, "overlay_permission_revoked", "悬浮窗权限已撤销，小窗已关闭。");
-            return;
-        }
-        island.refresh();
+        if (isFinishing() || isDestroyed()) return;
+        OverlayService.refreshEntrance(this, activityResumed);
         pushState();
     }
 
     private void overlayLost(FloatingCard view, String code, String message) {
-        if (!overlayWindow.owns(view)) {
-            return;
-        }
+        if (OverlayService.view() != null && !OverlayService.owns(view)) return;
         overlayFailure = code;
         boolean startCaptions = captionsOnOpen;
         closeOverlay();
@@ -1901,17 +2095,31 @@ public final class ProbeActivity extends Activity {
     }
 
     void closeOverlay() {
-        OverlayWindowHost.Attachment<FloatingCard> closing = overlayWindow.retire();
+        dismissFollowUp();
+        OverlayService.closeWindow();
         resetOverlayState();
-        if (closing != null) closing.remove(FloatingCard::releaseControls);
         updateStatus(null);
     }
 
+    private void finishFollowUpForHandoff() {
+        if (followUp == null) return;
+        dismissFollowUp();
+        FloatingCard card = OverlayService.view();
+        if (card != null) card.setVisibility(View.VISIBLE);
+    }
+
+    private void dismissFollowUp() {
+        if (followUp != null) {
+            FollowUpActivity.Request request = followUp;
+            followUp = null;
+            request.cancel();
+        }
+    }
+
     private void resetOverlayState() {
-        windowHandler.removeCallbacks(overlayPermissionCheck);
+        windowRetry = null;
         captionsOnOpen = false;
         cancelMediaWork();
-        island.setWindowOpen(false);
     }
 
     private boolean allowCompatibilityWindow() {
@@ -1924,7 +2132,7 @@ public final class ProbeActivity extends Activity {
                 compatibilityConfirmation.dismiss();
             }
             preferences.edit().putBoolean(COMPATIBILITY_WINDOW, false).apply();
-            FloatingCard shown = overlayWindow.view();
+            FloatingCard shown = OverlayService.view();
             if (shown != null && shown.isCompatibility()) {
                 closeOverlay();
             }
@@ -1960,12 +2168,12 @@ public final class ProbeActivity extends Activity {
 
     private void showCompatibilityConfirmation(boolean finalConfirmation, Runnable onConfirmed) {
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(finalConfirmation ? "确认允许兼容小窗？" : "允许降级为兼容小窗？")
+                .setTitle(finalConfirmation ? getString(R.string.privacy_compat_final_title) : getString(R.string.privacy_compat_first_title))
                 .setMessage(finalConfirmation
-                        ? "兼容小窗打开时，系统可能阻止截图，录屏也可能出现黑块。请再次确认。"
-                        : "兼容小窗使用系统防截屏，可能阻止截图或让画面出现黑块。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton(finalConfirmation ? "允许兼容小窗" : "继续确认", (confirmation, which) -> {
+                        ? getString(R.string.privacy_compat_final_message)
+                        : getString(R.string.privacy_compat_first_message))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(finalConfirmation ? getString(R.string.privacy_compat_allow) : getString(R.string.privacy_compat_continue), (confirmation, which) -> {
                     if (finalConfirmation) {
                         preferences.edit().putBoolean(COMPATIBILITY_WINDOW, true).apply();
                         onConfirmed.run();
@@ -1985,15 +2193,15 @@ public final class ProbeActivity extends Activity {
 
     private void showSkipUnavailable() {
         addDiagnostic(DiagnosticEvent.PROTECTION_UNAVAILABLE);
-        updateStatus("当前系统不允许小窗跳过截屏，隐私模式没有开启。");
+        updateStatus(getString(R.string.privacy_skip_unavailable));
         if (!activityResumed) {
-            android.widget.Toast.makeText(this, "系统未能启用小窗截图保护。", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(this, getString(R.string.privacy_skip_toast), android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         new AlertDialog.Builder(this)
-                .setTitle("隐私模式无法开启")
-                .setMessage("当前系统未能启用截图保护。为了避免小窗出现在截图或录屏中，本次没有显示小窗。")
-                .setPositiveButton("关闭", null)
+                .setTitle(getString(R.string.privacy_skip_title))
+                .setMessage(getString(R.string.privacy_skip_message))
+                .setPositiveButton(R.string.overlay_action_close, null)
                 .show();
     }
 
@@ -2132,9 +2340,13 @@ public final class ProbeActivity extends Activity {
         }
     }
 
-    private static JSONObject accountError() {
+    private String localizedError(int message) {
+        return "{\"error\":" + JSONObject.quote(getString(message)) + "}";
+    }
+
+    private JSONObject accountError() {
         try {
-            return new JSONObject().put("error", "无法查询账户余额，请重试。");
+            return new JSONObject().put("error", getString(R.string.account_query_failed));
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }
@@ -2161,7 +2373,7 @@ public final class ProbeActivity extends Activity {
                         }
                         current = AnalysisProvider.load(getApplicationContext());
                     }
-                    response = DeepSeekAccount.fetch(current);
+                    response = DeepSeekAccount.fetch(getApplicationContext(), current);
                 } catch (IOException | RuntimeException error) {
                     response = accountError();
                 }
@@ -2225,10 +2437,11 @@ public final class ProbeActivity extends Activity {
                     AnalysisProvider.Profile requestProfile = new AnalysisProvider.Profile(endpoint, "", token,
                             stored.prompt, stored.imageInput, stored.audioInput, stored.maxTokens);
                     JSONArray models = AnalysisProvider.listModels(requestProfile, request);
-                    state = catalogState(models, draft, false, models.length() == 0 ? "服务商未返回可选模型。" : "");
+                    state = catalogState(models, draft, false, models.length() == 0 ? getString(R.string.catalog_no_models) : "");
                 } catch (IOException error) {
-                    state = catalogState(null, draft, false, error.getMessage() == null
-                            ? "暂时无法获取模型列表。" : error.getMessage());
+                    String message = LocalizedFailure.message(this, error);
+                    state = catalogState(null, draft, false, message == null
+                            ? getString(R.string.catalog_fetch_failed) : message);
                 }
                 synchronized (catalogLock) {
                     if (catalogRequest != request) {
@@ -2269,7 +2482,7 @@ public final class ProbeActivity extends Activity {
                 state.put("diagnosticExportStatus", diagnosticExportStatus);
                 state.put("workspace", workspace.state().optBoolean("selected"));
                 boolean overlayAllowed = Settings.canDrawOverlays(ProbeActivity.this);
-                int protection = overlayAllowed ? overlayWindow.protection() : CAPTURE_NONE;
+                int protection = overlayAllowed ? OverlayService.protection() : CAPTURE_NONE;
                 state.put("windowOpen", protection != CAPTURE_NONE);
                 state.put("windowProtection", protection == CAPTURE_SKIPPED
                         ? "excluded" : protection == CAPTURE_SECURE ? "secure" : "off");
@@ -2277,18 +2490,25 @@ public final class ProbeActivity extends Activity {
                 state.put("privacyBackends", privacySessions.snapshot());
                 state.put("rootManagerAvailable", rootManagerAvailable);
                 state.put("status", statusText);
+                state.put("screenCaptureBackend", screenCaptureBackend());
+                state.put("audioCapability", audioCapabilitySnapshot());
+                state.put("screenRootAccess", screenRootAccess.snapshot());
                 state.put("projectionActive", ScreenCaptureService.isActive());
                 state.put("projectionConsentPending", projectionConsentPending);
-                state.put("projectionStatus", projectionStatus);
+                state.put("projectionStatus", reportedProjectionStatus());
                 state.put("projectionError", projectionError);
-                state.put("subtitleActive", subtitleActive);
-                state.put("captionPreview", captionPreview);
+                LiveCaptions.Snapshot captions = ScreenCaptureService.CAPTIONS.snapshot();
+                state.put("subtitleActive", captions.active);
+                state.put("captionPreview", captions.preview);
                 state.put("access", accessMode());
                 state.put("webSearch", isWebSearchEnabled());
                 state.put("deepSeekSearch", preferences.getBoolean("web_deepSeekSearch", true));
                 state.put("magicContext", preferences.getBoolean("web_magicContext", false));
                 state.put("reduceMotion", preferences.getBoolean("web_reduceMotion", false));
-                state.put("island", preferences.getBoolean("web_island", false));
+                OverlayEntrance.Mode entrance = OverlayEntrance.read(preferences);
+                state.put("island", entrance.floating());
+                state.put("overlayEntrance", entrance.id);
+                state.put("entranceFallback", OverlayService.entranceFallback(ProbeActivity.this, entrance));
                 state.put("notifications", getSystemService(NotificationManager.class).areNotificationsEnabled());
                 state.put("background", getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()));
                 state.put("oemBackgroundFamily", OemBackgroundSettings.family());
@@ -2296,7 +2516,7 @@ public final class ProbeActivity extends Activity {
                 state.put("reviewingAccess", reviewingAccess);
                 AnalysisStatus analysis = webAnalysisStatus;
                 state.put("analysisRevision", analysis.revision);
-                state.put("analysisPending", analysis.pending);
+                state.put("analysisPending", analysis.pending || OverlayService.analysisBusy());
                 state.put("analysisFailed", analysis.failed);
                 state.put("analysisIsText", analysis.textQuestion);
                 state.put("analysisResult", analysis.result);
@@ -2332,9 +2552,55 @@ public final class ProbeActivity extends Activity {
                     "roundCorners", "edgeHighlight", "lowDisturb").contains(key)) {
                 return false;
             }
+            if ("island".equals(key)) return setOverlayEntrance(value ? "capsule" : "off");
             preferences.edit().putBoolean("web_" + key, value).apply();
             runOnUiThread(() -> applyWebSetting(key, value));
             return true;
+        }
+
+        @JavascriptInterface
+        public boolean setOverlayEntrance(String mode) {
+            OverlayEntrance.Mode selection = OverlayEntrance.Mode.parse(mode);
+            if (selection == null) return false;
+            runOnUiThread(() -> applyEntranceSelection(selection));
+            return true;
+        }
+
+        @JavascriptInterface
+        public void setMicrophoneFallback(boolean enabled) {
+            runOnUiThread(() -> {
+                preferences.edit().putBoolean(MICROPHONE_FALLBACK, enabled).apply();
+                if (!enabled) {
+                    dismissMicrophoneOffer();
+                    if (microphoneCapture != null) cancelMediaWork(false);
+                }
+                pushState();
+            });
+        }
+
+        @JavascriptInterface
+        public void setScreenCaptureBackend(String backend) {
+            if (SCREEN_PROJECTION.equals(backend) || SCREEN_ROOT.equals(backend)) {
+                runOnUiThread(() -> changeScreenCaptureBackend(backend));
+            }
+        }
+
+        @JavascriptInterface
+        public void refreshScreenRootAccess() {
+            runOnUiThread(() -> {
+                if (activityResumed && SCREEN_ROOT.equals(screenCaptureBackend())) {
+                    screenRootAccess.refresh();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setScreenRootNotification(boolean enabled) {
+            runOnUiThread(() -> {
+                if (activityResumed && SCREEN_ROOT.equals(screenCaptureBackend())) {
+                    screenRootAccess.setNotification(enabled);
+                }
+            });
         }
 
         @JavascriptInterface
@@ -2342,18 +2608,24 @@ public final class ProbeActivity extends Activity {
             if (!java.util.Arrays.asList("web", "workspace", "full", "review").contains(access)) {
                 return false;
             }
-            if (!access.equals(accessMode())) {
-                runOnUiThread(() -> {
-                    cancelMediaWork(true);
-                    cancelAccessReview();
-                    attachedDocument = null;
-                    if (ScreenCaptureService.isActive()) {
-                        ScreenCaptureService.stop(ProbeActivity.this);
-                    }
-                    preferences.edit().putString("conversationAccess", access).apply();
+            runOnUiThread(() -> {
+                if (access.equals(accessMode())) return;
+                ScreenCaptureService.CAPTIONS.stop();
+                OverlayService.cancelAnalysis();
+                windowRetry = null;
+                cancelMediaWork(true);
+                cancelAccessReview();
+                attachedDocument = null;
+                // Keep the pending flag until Android returns, but discard that permission result.
+                projectionConsentMode = null;
+                preferences.edit().putString("conversationAccess", access).apply();
+                if (ScreenCaptureService.isActive() || ScreenCaptureService.isTransitioning()) {
+                    ScreenCaptureService.stop(ProbeActivity.this);
+                    setProjectionStatus("stopped", "");
+                } else {
                     pushState();
-                });
-            }
+                }
+            });
             return true;
         }
 
@@ -2424,11 +2696,15 @@ public final class ProbeActivity extends Activity {
                 runOnUiThread(ProbeActivity.this::openMagisk);
                 return;
             }
+            if ("screenCaptureMagisk".equals(screen)) {
+                runOnUiThread(() -> openMagisk(true));
+                return;
+            }
             if ("shizuku".equals(screen)) {
                 runOnUiThread(() -> {
                     Intent manager = getPackageManager().getLaunchIntentForPackage(SHIZUKU_MANAGER);
                     if (manager == null) {
-                        updateStatus("请安装并启动官方 Shizuku，再返回选择这个后端。");
+                        updateStatus(getString(R.string.privacy_shizuku_required));
                     } else {
                         openDeviceSettings(manager);
                     }
@@ -2611,7 +2887,7 @@ public final class ProbeActivity extends Activity {
             try {
                 return history.list(query, offset, limit, filter).toString();
             } catch (RuntimeException | JSONException error) {
-                return "{\"error\":\"无法读取本机问答记录。\"}";
+                return localizedError(R.string.history_load_failed);
             }
         }
 
@@ -2648,7 +2924,7 @@ public final class ProbeActivity extends Activity {
             try {
                 return history.tokenUsage().toString();
             } catch (RuntimeException | JSONException error) {
-                return "{\"error\":\"无法读取本机 Token 用量。\"}";
+                return localizedError(R.string.history_usage_failed);
             }
         }
 
@@ -2657,7 +2933,7 @@ public final class ProbeActivity extends Activity {
             try {
                 return history.detailedTokenUsage().toString();
             } catch (RuntimeException | JSONException error) {
-                return "{\"error\":\"无法读取本机 Token 用量。\"}";
+                return localizedError(R.string.history_usage_failed);
             }
         }
 
@@ -2675,7 +2951,7 @@ public final class ProbeActivity extends Activity {
         public String selectCatalogModel(String selected) {
             JSONArray entries = catalog.optJSONArray("models");
             if (selected == null || entries == null || catalog.optBoolean("draft")) {
-                return "模型列表已失效，请重新获取。";
+                return getString(R.string.catalog_stale);
             }
             try {
                 for (int i = 0; i < entries.length(); i++) {
@@ -2690,9 +2966,9 @@ public final class ProbeActivity extends Activity {
                     return saveAnalysisConfig(saved.endpoint, "", selected, image, audio, false);
                 }
             } catch (IOException error) {
-                return "无法读取已保存的 API 配置。";
+                return getString(R.string.model_config_read_failed);
             }
-            return "请重新获取该服务的模型列表。";
+            return getString(R.string.catalog_reload);
         }
 
         @JavascriptInterface
@@ -2743,7 +3019,7 @@ public final class ProbeActivity extends Activity {
                 String enteredKey = apiKey == null ? "" : apiKey.trim();
                 boolean sameOrigin = AnalysisProvider.sameEndpointOrigin(current.endpoint, draftEndpoint);
                 if (clearKey && !enteredKey.isEmpty()) {
-                    return "清除已保存密钥时，请将密钥输入框留空。";
+                    return getString(R.string.model_key_clear_prompt);
                 }
                 String nextKey = !clearKey && sameOrigin && enteredKey.isEmpty() ? current.apiKey : enteredKey;
                 AnalysisProvider.Profile next = new AnalysisProvider.Profile(draftEndpoint,
@@ -2751,7 +3027,7 @@ public final class ProbeActivity extends Activity {
                         imageInput, audioInput, current.maxTokens);
                 AnalysisProvider.validate(next);
                 if (!sameOrigin && !current.apiKey.isEmpty() && !clearKey && enteredKey.isEmpty()) {
-                    return "服务地址已更换，请填写新服务的密钥，或勾选清除已保存密钥。";
+                    return getString(R.string.model_provider_changed);
                 }
                 boolean credentialsChanged = !current.endpoint.equals(next.endpoint) || !current.apiKey.equals(next.apiKey);
                 synchronized (accountLock) {
@@ -2770,18 +3046,21 @@ public final class ProbeActivity extends Activity {
                         return;
                     }
                     if (changed) {
+                        ScreenCaptureService.CAPTIONS.stop();
+                        OverlayService.cancelAnalysis();
+                        windowRetry = null;
                         cancelMediaWork(true);
                         cancelAccessReview();
                     }
                     modelImage = next.imageInput;
                     modelAudio = next.audioInput;
                     redrawOverlay();
-                    updateStatus("模型配置已保存。");
+                    updateStatus(getString(R.string.model_config_saved));
                 });
                 return "";
             } catch (IOException error) {
-                String message = error.getMessage();
-                return message == null || message.isEmpty() ? "模型配置保存失败，请重试。" : message;
+                String message = LocalizedFailure.message(ProbeActivity.this, error);
+                return message == null || message.isEmpty() ? getString(R.string.model_config_save_failed) : message;
             }
         }
 
@@ -2854,19 +3133,29 @@ public final class ProbeActivity extends Activity {
             roundCorners = value;
         } else if ("edgeHighlight".equals(key)) {
             edgeHighlight = value;
-        } else if ("island".equals(key)) {
-            island.setEnabled(value);
-            if (value && !Settings.canDrawOverlays(this)) {
-                openDeviceSettings(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName())));
-            }
         } else if (("webSearch".equals(key) || "deepSeekSearch".equals(key)) && !value) {
             cancelSearch();
         }
         redrawOverlay();
     }
 
+    private void applyEntranceSelection(OverlayEntrance.Mode selection) {
+        OverlayEntrance.write(preferences, selection);
+        OverlayService.retryEntrance();
+        OverlayService.refreshEntrance(this, activityResumed);
+        if (activityResumed && selection.floating() && !Settings.canDrawOverlays(this)) {
+            openDeviceSettings(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } else if (activityResumed && selection == OverlayEntrance.Mode.NOTIFICATION
+                && !OverlayService.canNotify(this)) {
+            openDeviceSettings(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        }
+        pushState();
+    }
+
     private void pushState() {
+        OverlayService.refreshEntranceStatus();
         WebView view = webView;
         if (view == null) {
             return;

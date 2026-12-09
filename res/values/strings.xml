@@ -1,7 +1,20 @@
 <resources>
+    <string name="screen_backend_busy">请等待当前分析或授权流程结束，再切换屏幕采集方式。</string>
+    <string name="screen_backend_root_missing">未检测到 Root。请使用 Android 屏幕共享。</string>
+    <string name="screen_backend_root_title">使用 Root 屏幕采集？</string>
+    <string name="screen_backend_root_consent">每次主动识屏时，应用会采集当前整块屏幕的一帧，并发送给你配置的视觉模型。首次使用可能需要在 Magisk 等 Root 管理器中授权。</string>
+    <string name="screen_backend_root_use">使用 Root</string>
+    <string name="screen_backend_root_selected">识屏已切换为 Root 屏幕采集。</string>
+    <string name="screen_backend_projection_selected">识屏已切换为 Android 屏幕共享。</string>
+    <string name="screen_backend_unlock">请解锁手机后再识屏。</string>
+    <string name="screen_root_manager_open_failed">无法打开 Magisk。请检查 Magisk 管理器是否可用。</string>
+    <string name="screen_root_notification_failed">Magisk 未确认提示设置。请重新检测授权后再试。</string>
     <string name="app_update_package_label">SERANS-ATE 更新包</string>
     <string name="app_name">serans-ate</string>
     <string name="open_privacy_window">打开隐私小窗</string>
+    <string name="privacy_return_channel">继续打开隐私小窗</string>
+    <string name="privacy_return_title">返回应用继续开启小窗</string>
+    <string name="privacy_return_hint">重新进入应用，即可继续本次小窗操作。</string>
     <string name="oem_settings_unavailable">系统设置入口不可用。</string>
     <color name="ate_icon_background">#2C231D</color>
     <string name="overlay_size_menu">小窗尺寸</string>
@@ -34,6 +47,13 @@
     <string name="overlay_action_cancel">取消</string>
     <string name="overlay_action_send">发送</string>
     <string name="overlay_question_required">请输入问题</string>
+    <string name="overlay_question_wait">当前问题仍在处理，请稍后再问。</string>
+    <string name="overlay_question_stop_subtitles">请先停止实时字幕，再输入追问。</string>
+    <string name="overlay_question_unavailable">系统未能打开追问输入框。请检查悬浮窗权限后重试。</string>
+    <string name="followup_capture_title">选择追问输入方式</string>
+    <string name="followup_capture_message">当前会话无法从录屏中透明排除追问框。「保护输入」可能会阻止截图或使录屏出现黑块。「允许被录制」会让输入框和文字出现在截图和录屏里，仅对本次追问生效。</string>
+    <string name="followup_capture_protected">保护输入</string>
+    <string name="followup_capture_visible">允许被录制</string>
     <string name="overlay_close_confirmation">关闭小窗确认</string>
     <string name="overlay_collapse">收起小窗</string>
     <string name="overlay_transcribing">正在听写…</string>

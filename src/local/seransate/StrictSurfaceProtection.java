@@ -31,8 +31,11 @@ final class StrictSurfaceProtection {
     }
 
     static Outcome exclude(SurfaceView view) {
-        SurfaceControl control = view.getSurfaceControl();
-        if (control == null) return Outcome.NO_SURFACE;
+        return exclude(view.getSurfaceControl());
+    }
+
+    static Outcome exclude(SurfaceControl control) {
+        if (control == null || !control.isValid()) return Outcome.NO_SURFACE;
         Method skip = findSkipScreenshotMethod();
         if (skip == null) return Outcome.BLOCKED;
         Log.i(TAG, "Screenshot methods: setSkipScreenshot/" + skip.getParameterCount());

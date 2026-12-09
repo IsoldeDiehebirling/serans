@@ -171,6 +171,57 @@ body:has(#page-ask:not([hidden])) {
   gap: 14px;
 }
 
+.update-banner {
+  display: grid;
+  inline-size: 100%;
+  min-block-size: 44px;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  gap: clamp(6px, 2vw, 12px);
+  padding: 6px 10px;
+  border: 1px solid var(--chat-border);
+  border-radius: 14px;
+  background: var(--chat-control);
+  color: var(--ink);
+  font-size: .875rem;
+  line-height: 1.35;
+  text-align: start;
+}
+
+.update-banner:is(:active, :focus-visible) { border-color: var(--accent); }
+
+.update-banner-icon {
+  display: grid;
+  inline-size: 32px;
+  block-size: 32px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--surface-tint);
+  color: var(--accent);
+}
+
+.update-banner-icon svg {
+  inline-size: 18px;
+  block-size: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.update-banner-text {
+  overflow-wrap: anywhere;
+  font-weight: 680;
+}
+
+.update-banner-cta {
+  max-inline-size: 12ch;
+  color: var(--accent);
+  font-weight: 650;
+  text-align: end;
+}
+
 /* The upstream starter centers the column, then spaces options 8dp apart and
    the suggestion grid 28dp below. Keep the same alignment as the composer. */
 .chat-landing {

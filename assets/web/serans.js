@@ -77,6 +77,32 @@
     shizukuPermission: ["Shizuku 待授权", "Shizuku permission required", "pending"],
     error: ["状态检查失败", "Status check failed", "error"],
   };
+  const screenRootStates = {
+    unknown: ["未检测", "Unchecked", "idle"],
+    checking: ["检测中", "Checking", "pending"],
+    authorized: ["已授权", "Authorized", "active"],
+    denied: ["未授权", "No grant", "error"],
+    missing: ["未检测到 Root", "Root unavailable", "error"],
+    error: ["检测失败", "Check failed", "error"],
+  };
+  const audioCapabilityStates = {
+    available: ["可用", "Available", "active"],
+    degraded: ["受限", "Limited", "pending"],
+    unavailable: ["不可用", "Unavailable", "error"],
+    unchecked: ["未检测", "Unchecked", "idle"],
+    checking: ["检测中", "Checking", "pending"],
+  };
+  const audioCapabilityHints = {
+    available: ["上次听音取得了播放音频。其他应用可能限制采集。", "The last audio search captured playback. Other apps may restrict capture."],
+    unchecked: ["首次听音会在本机检测当前播放音频。", "The first audio search checks current playback on this device."],
+    checking: ["正在本机检测能否采集播放音频。", "Checking on this device whether playback can be captured."],
+    access: ["当前对话只允许联网搜索。请先切换对话权限。", "This conversation allows web search only. Change its access settings to capture audio."],
+    model: ["请选用支持音频输入的模型。", "Select a model that accepts audio input."],
+    projection: ["请先开启 Android 屏幕共享。", "Start Android screen sharing first."],
+    permission: ["请允许 Android 的麦克风权限，用于采集播放音频。", "Grant Android microphone permission to capture playback audio."],
+    no_signal: ["未取得可用的播放音频。请确认有声音正在播放。部分应用会限制采集。", "No usable playback audio was captured. Check that audio is playing. Some apps restrict capture."],
+    recorder: ["无法启动或读取播放音频。请重试听音。", "Playback audio could not be recorded or read. Try audio search again."],
+  };
   const privacyBackendFailures = {
     PAIR_REQUIRED: ["当前无线调试配对不可用。请获取新的六位配对码后重试。", "Wireless pairing is unavailable. Get a fresh six-digit code and try again."],
     DEBUGGING_OFF: ["请在系统开发者选项中开启无线调试，再检查或重新配对。", "Enable wireless debugging in Android developer options, then refresh or pair again."],
@@ -344,7 +370,7 @@
       $("homeRunMode").hidden = mode === "text" || webOnly;
       $("homeRunMode").disabled = busy;
       text("homeRunMode", state.subtitleActive && mode === "subtitle" ? t("停止字幕", "Stop captions") :
-        !state.projectionActive ? t("去屏幕共享设置", "Go to screen sharing settings") : t(...modeTitles[mode]));
+        needsScreenSharing(mode) ? t("去屏幕共享设置", "Go to screen sharing settings") : t(...modeTitles[mode]));
     }
     document.querySelectorAll("[data-access]").forEach(button => press(button, button.dataset.access === access));
     document.querySelectorAll("[data-mode]").forEach(button => press(button, button.dataset.mode === mode));
@@ -458,40 +484,121 @@
     text("analysisBackLabel", label);
   }
 
+  function screenCaptureBackend() {
+    return state.screenCaptureBackend === "root" ? "root" : "projection";
+  }
+
+  function needsScreenSharing(mediaMode) {
+    return !state.projectionActive && !(mediaMode === "image" && screenCaptureBackend() === "root");
+  }
+
+  function renderScreenRootControls(visible, analysisPending) {
+    $("screenRootControls").hidden = !visible;
+    if (!visible) return;
+
+    const root = state.screenRootAccess || {};
+    const [zh, en, appearance] = screenRootStates[root.status] || screenRootStates.unknown;
+    chip("screenRootStatus", t(zh, en), appearance);
+    const canOpenMagisk = Boolean(state.rootManagerAvailable);
+    const busy = analysisPending || root.status === "checking" || Boolean(root.updating);
+    $("screenRootMagiskAction").disabled = !canOpenMagisk || busy;
+    $("screenRootRefreshAction").disabled = busy || root.status === "missing";
+
+    const grantHelp = root.status === "denied" && canOpenMagisk ?
+      t("请在 Magisk 的「超级用户」里授权，返回这里后会自动检测。", "Grant access on Magisk’s Superuser tab. The app checks again when you return.") :
+      !canOpenMagisk ? t("未找到 Magisk 应用。", "The Magisk app was not found.") : "";
+    showMessage("screenRootGrantHelp", grantHelp);
+
+    const notificationKnown = root.notificationSupported === true && typeof root.notificationEnabled === "boolean";
+    const notification = $("screenRootNotification");
+    check(notification, notificationKnown && root.notificationEnabled);
+    notification.disabled = busy || !notificationKnown || root.status !== "authorized";
+    text("screenRootNotificationHelp", root.updating ?
+      t("正在保存设置…", "Saving…") : notificationKnown ?
+      t("仅控制 Magisk 对本应用的提示。", "Controls Magisk notifications for this app only.") : root.status === "authorized" ?
+      t("当前 Root 管理器的提示设置在这里不可用。", "Notification settings for this Root manager are unavailable here.") :
+      t("检测到授权后可设置。", "Available once Root access is verified."));
+    showMessage("screenRootNotice", root.message);
+  }
+
+  function renderAudioCapability() {
+    const capability = state.audioCapability;
+    $("audioCapabilityControls").hidden = typeof capability?.status !== "string";
+    if ($("audioCapabilityControls").hidden) return;
+
+    const [zh, en, appearance] = audioCapabilityStates[capability.status] || audioCapabilityStates.unchecked;
+    chip("audioCapabilityStatus", t(zh, en), appearance);
+    const hint = audioCapabilityHints[capability.reason] || audioCapabilityHints[capability.status];
+    showMessage("audioCapabilityHelp", hint && t(...hint));
+
+    const toggle = $("microphoneFallback");
+    toggle.hidden = typeof bridge?.setMicrophoneFallback !== "function";
+    check(toggle, capability.microphoneFallback);
+    showMessage("microphoneRecording", capability.microphoneRecording &&
+      t("正在用麦克风进行本次听音。", "Recording this audio search with the microphone."));
+  }
+
   function renderAnalysis() {
     renderAnalysisBack();
     const authorized = Boolean(state.projectionActive);
-    const permissionPending = Boolean(state.projectionConsentPending) || state.projectionStatus === "pending";
-    chip("projectionState", authorized ? t("已授权", "Allowed") : permissionPending ?
-      t("等待授权", "Awaiting permission") : t("未授权", "Off"), authorized ? "active" : permissionPending ? "pending" : "idle");
-    $("projectionAction").disabled = permissionPending;
-    text("projectionAction", authorized ? t("停止屏幕共享", "Stop screen sharing") : permissionPending ?
-      t("等待系统授权…", "Awaiting Android permission…") : t("授权屏幕共享", "Allow screen sharing"));
+    const projectionStatus = state.projectionConsentPending ? "pending" : state.projectionStatus;
+    const projectionProgress = {
+      pending: {
+        label: t("等待授权", "Awaiting permission"),
+        action: t("等待系统授权…", "Awaiting Android permission…"),
+        notice: t("请在 Android 弹窗中选择要共享的屏幕或应用。", "Choose the screen or app to share in the Android prompt."),
+      },
+      starting: {
+        label: t("启动中", "Starting"),
+        action: t("正在启动屏幕共享…", "Starting screen sharing…"),
+        notice: t("Android 已授权，正在建立共享会话。", "Android granted permission. The session is starting."),
+      },
+      stopping: {
+        label: t("停止中", "Stopping"),
+        action: t("正在停止屏幕共享…", "Stopping screen sharing…"),
+        notice: t("正在释放共享会话。", "The screen-sharing session is closing."),
+      },
+    }[projectionStatus];
+    chip("projectionState", projectionProgress?.label ||
+      (authorized ? t("已授权", "Allowed") : t("未授权", "Off")),
+    projectionProgress ? "pending" : authorized ? "active" : "idle");
+    $("projectionAction").disabled = Boolean(projectionProgress);
+    text("projectionAction", projectionProgress?.action ||
+      (authorized ? t("停止屏幕共享", "Stop screen sharing") : t("授权屏幕共享", "Allow screen sharing")));
     const projectionMessages = {
-      pending: t("请在 Android 弹窗中选择要共享的屏幕或应用。", "Choose the screen or app to share in the Android prompt."),
       cancelled: t("本次屏幕共享请求已取消。需要时可再次授权。", "Screen sharing was canceled. You can request it again when needed."),
       failed: state.projectionError || t("未能启动屏幕共享。请重新授权。", "Screen sharing could not start. Try allowing access again."),
       stopped: t("已停止屏幕共享。", "Screen sharing stopped."),
-      idle_released: t("屏幕共享已在空闲 30 秒后停止。需要时可重新授权。", "Screen sharing stopped after 30 seconds of inactivity. You can allow it again when needed."),
+      preempted: t("Android 已结束屏幕共享。需要时可再次授权。",
+        "Android ended screen sharing. You can request it again when needed."),
     };
-    const projectionNotice = authorized ? "" : projectionMessages[permissionPending ? "pending" : state.projectionStatus];
+    const projectionNotice = projectionProgress?.notice || (authorized ? "" : projectionMessages[projectionStatus]);
     showMessage("projectionNotice", projectionNotice);
     const pending = Boolean(state.analysisPending || pendingAnalysis);
     const secureWindow = state.windowProtection === "secure";
-    $("analyzeNow").disabled = pending || !authorized || Boolean(state.subtitleActive) || secureWindow;
+    const sharingRequired = needsScreenSharing("image");
+    const captureBackend = screenCaptureBackend();
+    $("screenCaptureBackend").value = captureBackend;
+    $("screenCaptureBackend").disabled = pending || Boolean(state.reviewingAccess || projectionProgress);
+    text("screenCaptureBackendHelp", captureBackend === "root" ?
+      t("每次读取整块屏幕的一帧。", "Captures one frame of the entire screen per analysis.") :
+      t("默认方式，使用 Android 的屏幕共享会话读取画面。", "Default. Reads the screen from an Android screen-sharing session."));
+    renderScreenRootControls(captureBackend === "root", pending);
+    renderAudioCapability();
+    $("analyzeNow").disabled = pending || sharingRequired || Boolean(state.subtitleActive) || secureWindow;
     $("analyzeNow").dataset.state = pending ? "pending" : "idle";
     $("analysisQuestion").disabled = pending;
     text("analyzeNow", pending ? t("分析中…", "Analyzing…") : t("开始分析", "Analyze"));
     check($("subtitleAction"), state.subtitleActive);
     const hint = secureWindow ? t("请先关闭使用兼容模式的小窗，再分析画面。", "Close the compatibility window before analyzing the screen.") :
-      authorized || projectionNotice ? "" : t("先授权屏幕共享，再开始分析。", "Allow screen sharing before running an analysis.");
+      sharingRequired && !projectionNotice ? t("先授权屏幕共享，再开始分析。", "Allow screen sharing before running an analysis.") : "";
     const captionsHint = t("实时字幕正在运行。先关闭字幕，再分析画面。", "Stop live captions before analyzing the screen.");
     showMessage("statusText", state.subtitleActive ? captionsHint : secureWindow ? hint : state.status || hint);
 
     const result = state.analysisIsText ? "" : state.analysisResult || "";
     const partial = pending && state.analysisPartial;
     $("resultCard").hidden = !result || (pending && !partial);
-    $("analysisRetry").hidden = !authorized || pending || !result || !state.analysisRetryable;
+    $("analysisRetry").hidden = sharingRequired || pending || !result || !state.analysisRetryable;
     if (!result) return;
     const failed = Boolean(state.analysisFailed);
     $("resultCard").dataset.state = failed ? "error" : partial ? "pending" : "active";
@@ -518,14 +625,17 @@
     renderModels();
     renderWebSearch();
     renderSettingsHub();
+    const update = read("getAppUpdate");
+    renderUpdateBanner(update);
     $("crashNotice").hidden = !state.crashPending;
     if ($("logsSheet").open) renderDiagnostics();
-    if ($("appUpdateSheet").open) renderAppUpdate();
+    if ($("appUpdateSheet").open) renderAppUpdate(update);
   }
 
   function refresh() {
     const next = read("getState");
-    if (next.analysisPending || next.analysisRevision !== state.analysisRevision || next.projectionActive === false) {
+    if (next.analysisPending || next.analysisRevision !== state.analysisRevision ||
+        (next.screenCaptureBackend !== "root" && next.projectionActive === false)) {
       clearTimeout(pendingAnalysis);
       pendingAnalysis = null;
     }
@@ -829,8 +939,7 @@
     if (!$("logsSheet").open) $("logsSheet").showModal();
   }
 
-  function renderAppUpdate() {
-    const update = read("getAppUpdate");
+  function renderAppUpdate(update) {
     const status = update.status || "idle";
     const messages = {
       idle: ["检查 GitHub 发布版本，或选择手机中已有的更新包。", "Check GitHub Releases or choose an APK on this phone."],
@@ -851,7 +960,7 @@
       installer_error: ["无法完成系统安装，可以重试。", "Android could not complete the installation. You can retry."],
     };
     const busy = ["checking", "downloading", "selecting", "verifying", "installing"].includes(status);
-    const canDownload = status === "available";
+    const canDownload = update.canDownload ?? (status === "available");
     const action = $("appUpdateNext");
     const candidate = String(update.version || "");
     text("appUpdateInstalled", update.installedVersion || state.versionName || "—");
@@ -869,8 +978,26 @@
     $("appUpdateLocal").disabled = busy;
   }
 
+  function renderUpdateBanner(update) {
+    const banner = $("updateBanner");
+    const { status } = update;
+    const version = String(update.version || "").trim();
+    const canDownload = update.canDownload ?? (status === "available");
+    const active = ["downloading", "verifying", "installing"].includes(status);
+    banner.hidden = !version || !(canDownload || update.canInstall || active);
+    if (banner.hidden) return;
+    const labels = {
+      downloading: [`正在下载 ${version}`, `Downloading ${version}`],
+      verifying: [`正在验证 ${version}`, `Verifying ${version}`],
+      installing: [`正在安装 ${version}`, `Installing ${version}`],
+    };
+    text("updateBannerText", t(...(labels[status] || (canDownload
+      ? [`发现新版本 ${version}`, `Version ${version} is available`]
+      : [`新版本 ${version} 待安装`, `Version ${version} is ready to install`]))));
+  }
+
   function showAppUpdate() {
-    renderAppUpdate();
+    renderAppUpdate(read("getAppUpdate"));
     if (!$("appUpdateSheet").open) $("appUpdateSheet").showModal();
   }
 
@@ -892,7 +1019,10 @@
       deepSeekSearch: state.deepSeekSearch !== false,
       compatibilityWindow: Boolean(state.compatibilityWindow),
       privacyBackendName: t(...privacyBackendNames[currentPrivacyBackend()]),
-      island: state.island, reduceMotion: state.reduceMotion, notifications: state.notifications,
+      overlayEntrance: state.overlayEntrance ?? (state.island ? "capsule" : "off"),
+      entranceFallback: state.entranceFallback,
+      legacyOverlayEntrance: Boolean(bridge && typeof bridge.setOverlayEntrance !== "function"),
+      reduceMotion: state.reduceMotion, notifications: state.notifications,
       background: state.background, workspace: state.workspace, version,
       overlayAllowed: state.overlayAllowed,
       batteryStatus: typeof state.background === "boolean"
@@ -923,7 +1053,14 @@
       case "compatibilityWindow":
         if (nativeAction()) call("setCompatibilityWindow", Boolean(value));
         break;
-      case "island":
+      case "overlayEntrance":
+        if (!nativeAction()) return;
+        if (typeof bridge.setOverlayEntrance === "function") {
+          call("setOverlayEntrance", value);
+        } else if (value === "capsule" || value === "off") {
+          if (call("setSetting", "island", value === "capsule") === true) refresh();
+        }
+        break;
       case "magicContext":
       case "reduceMotion":
       case "webSearch":
@@ -1013,7 +1150,7 @@
     navigate(destination, false, false);
     panel.close();
   }
-  $("drawerHome").addEventListener("click", () => visitFromDrawer("ask"));
+  $("drawerHome").addEventListener("click", () => visitFromDrawer("privacy"));
   $("drawerSettings").addEventListener("click", () => visitFromDrawer("settings"));
   $("drawerNew").addEventListener("click", () => {
     if (!ask?.pending) {
@@ -1132,8 +1269,29 @@
   $("projectionAction").addEventListener("click", () => {
     if (!$("projectionAction").disabled && nativeAction()) call("toggleProjection");
   });
+  $("screenCaptureBackend").addEventListener("change", event => {
+    const requested = event.currentTarget.value;
+    const selected = screenCaptureBackend();
+    event.currentTarget.value = selected;
+    if (requested !== selected && nativeAction()) call("setScreenCaptureBackend", requested);
+  });
+  $("screenRootMagiskAction").addEventListener("click", event => {
+    if (!event.currentTarget.disabled && nativeAction()) call("openSystemSettings", "screenCaptureMagisk");
+  });
+  $("screenRootRefreshAction").addEventListener("click", event => {
+    if (!event.currentTarget.disabled && nativeAction()) call("refreshScreenRootAccess");
+  });
+  $("screenRootNotification").addEventListener("click", event => {
+    const toggle = event.currentTarget;
+    if (!toggle.disabled && nativeAction()) call("setScreenRootNotification", toggle.getAttribute("aria-checked") !== "true");
+  });
+  $("microphoneFallback").addEventListener("click", event => {
+    if (!event.currentTarget.hidden && !$("audioCapabilityControls").hidden) {
+      call("setMicrophoneFallback", !state.audioCapability.microphoneFallback);
+    }
+  });
   $("analyzeNow").addEventListener("click", () => {
-    if (!nativeAction() || !state.projectionActive || state.analysisPending || pendingAnalysis) return;
+    if ($("analyzeNow").disabled || !nativeAction()) return;
     pendingAnalysis = setTimeout(() => {
       pendingAnalysis = null;
       refresh();
@@ -1184,12 +1342,12 @@
       return;
     }
     if (mode === "text") return;
-    if (!state.projectionActive && !state.subtitleActive) {
+    if (needsScreenSharing(mode) && !state.subtitleActive) {
       navigate("analysis", true);
       return;
     }
     const nativeMode = { image: "vision", audio: "audio", subtitle: "captions" }[mode];
-    if (state.projectionActive && ["image", "audio"].includes(mode) && !state.subtitleActive) {
+    if (["image", "audio"].includes(mode) && !state.subtitleActive) {
       mediaRun = { question: question || t(...modeTitles[mode]), media: mode, revision: state.analysisRevision };
     }
     call("runMediaMode", nativeMode, question);
@@ -1384,6 +1542,8 @@
   });
   $("crashNoticeDismiss").addEventListener("click", () => call("dismissCrashNotice"));
   $("exportDiagnostics").addEventListener("click", () => call("exportDiagnosticReport"));
+  $("updateBanner").addEventListener("click", showAppUpdate);
+
   $("appUpdateCheck").addEventListener("click", () => {
     if (nativeAction()) call("checkAppUpdate");
   });

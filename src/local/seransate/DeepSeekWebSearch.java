@@ -39,18 +39,18 @@ final class DeepSeekWebSearch {
             throws IOException {
         scope.check();
         if (!supports(profile.endpoint)) {
-            throw new SearchError("当前服务未接入 DeepSeek 联网搜索。");
+            throw new LocalizedFailure(R.string.deepseek_search_unsupported);
         }
         String key = profile.apiKey;
         if (key.isEmpty()) {
-            throw new SearchError("请先保存 DeepSeek API 密钥。");
+            throw new LocalizedFailure(R.string.deepseek_key_required);
         }
         if (key.length() > 4096 || key.indexOf('\r') >= 0 || key.indexOf('\n') >= 0) {
-            throw new SearchError("请检查保存的 DeepSeek API 密钥。");
+            throw new LocalizedFailure(R.string.deepseek_key_invalid);
         }
         String term = query == null ? "" : trimmedQuery(query);
         if (term.isEmpty() || term.codePointCount(0, term.length()) > MAX_QUERY_LENGTH) {
-            throw new SearchError("搜索词需要有 1 至 128 个字符。");
+            throw new LocalizedFailure(R.string.deepseek_search_length);
         }
 
         HttpURLConnection connection = null;
@@ -77,28 +77,28 @@ final class DeepSeekWebSearch {
             int status = connection.getResponseCode();
             scope.check();
             if (status != HttpURLConnection.HTTP_OK) {
-                throw new SearchError(statusMessage(status));
+                throw new LocalizedFailure(statusMessage(status), status);
             }
             try (InputStream input = connection.getInputStream()) {
                 JSONArray results = parseResults(readBody(input, scope), key);
                 scope.check();
                 return results;
             }
-        } catch (SearchError error) {
+        } catch (LocalizedFailure error) {
             scope.check();
             throw error;
         } catch (SocketTimeoutException error) {
             scope.check();
-            throw new IOException("联网搜索超时，请稍后重试。");
+            throw new LocalizedFailure(R.string.deepseek_search_timeout);
         } catch (SSLException error) {
             scope.check();
-            throw new IOException("无法验证 DeepSeek 搜索接口的 HTTPS 连接。");
+            throw new LocalizedFailure(R.string.deepseek_search_tls);
         } catch (JSONException error) {
             scope.check();
-            throw new IOException("DeepSeek 返回的搜索结果格式无法读取。");
+            throw new LocalizedFailure(R.string.deepseek_search_format);
         } catch (IOException | RuntimeException error) {
             scope.check();
-            throw new IOException("无法连接 DeepSeek 搜索接口，请检查网络。");
+            throw new LocalizedFailure(R.string.deepseek_search_connection);
         } finally {
             if (connection != null) {
                 scope.detach(connection);
@@ -133,7 +133,7 @@ final class DeepSeekWebSearch {
                 break;
             }
             if (out.size() + length > MAX_RESPONSE_BYTES) {
-                throw new SearchError("搜索结果超出可读取的大小。");
+                throw new LocalizedFailure(R.string.deepseek_search_large);
             }
             out.write(chunk, 0, length);
         }
@@ -195,28 +195,20 @@ final class DeepSeekWebSearch {
         }
     }
 
-    private static String statusMessage(int status) {
+    private static int statusMessage(int status) {
         switch (status) {
             case 401:
             case 403:
-                return "DeepSeek 搜索未接受当前 API 密钥，请检查权限和设置。";
+                return R.string.deepseek_search_key_rejected;
             case 402:
-                return "DeepSeek 账户余额不足，暂时无法联网搜索。";
+                return R.string.deepseek_search_no_balance;
             case 408:
             case 504:
-                return "联网搜索超时，请稍后重试。";
+                return R.string.deepseek_search_timeout;
             case 429:
-                return "DeepSeek 搜索请求过多，请稍后重试。";
+                return R.string.deepseek_search_rate_limit;
             default:
-                return "DeepSeek 搜索暂时未能完成（" + status + "）。";
-        }
-    }
-
-    private static final class SearchError extends IOException {
-        private static final long serialVersionUID = 1L;
-
-        SearchError(String message) {
-            super(message);
+                return R.string.deepseek_search_http_failed;
         }
     }
 }

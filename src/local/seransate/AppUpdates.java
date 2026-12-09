@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.system.ErrnoException;
@@ -22,22 +23,30 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 final class AppUpdates {
     private static final int OPEN_APK = 35;
     private static final int INSTALL_PERMISSION = 37;
+    private static final long AUTO_CHECK_INTERVAL_MS = TimeUnit.HOURS.toMillis(6);
 
     private final Activity activity;
     private final Runnable changed;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService releaseWorker = Executors.newSingleThreadExecutor();
     private final File verifiedFile;
     private final String installedVersion;
     private final long installedCode;
     private final String installedFingerprint;
+    private final boolean testChannel;
     private volatile String snapshot;
     private String status = "idle";
     private String readyVersion = "";
+    private String downloadVersion = "";
     private boolean permissionPending;
+    private boolean releaseCheckPending;
+    private boolean acceptReleaseCheckResult;
+    private long lastCheckAt = -1;
     private UpdateReleases.Offer offer;
 
     AppUpdates(Activity activity, Runnable changed, String version, long code, String fingerprint,
@@ -47,6 +56,7 @@ final class AppUpdates {
         installedVersion = version == null ? "" : version;
         installedCode = code;
         installedFingerprint = fingerprint;
+        testChannel = "local.seransate.b1qa".equals(activity.getPackageName());
         verifiedFile = UpdateFileProvider.apk(activity);
         if (savedState != null) {
             String pending = savedState.getString("appUpdateExternal", "idle");
@@ -66,6 +76,7 @@ final class AppUpdates {
                 if (archive == null) {
                     clearReady();
                     change("idle");
+                    checkAutomatically();
                 } else {
                     readyVersion = archive.versionName;
                     change("ready");
@@ -86,24 +97,44 @@ final class AppUpdates {
     void check() {
         if (busy()) return;
         change("checking");
-        worker.execute(() -> {
+        requestReleaseCheck();
+    }
+
+    private void checkAutomatically() {
+        if (busy() || releaseCheckPending || !readyVersion.isEmpty() || installedVersion.isEmpty()) return;
+        if (lastCheckAt >= 0 && SystemClock.elapsedRealtime() - lastCheckAt < AUTO_CHECK_INTERVAL_MS) return;
+        requestReleaseCheck();
+    }
+
+    private void requestReleaseCheck() {
+        acceptReleaseCheckResult = true;
+        if (releaseCheckPending) return;
+        releaseCheckPending = true;
+        lastCheckAt = SystemClock.elapsedRealtime();
+        releaseWorker.execute(() -> {
             try {
-                UpdateReleases.Offer next = UpdateReleases.check(installedVersion);
-                post(() -> {
-                    offer = next;
-                    change(next == null ? "current" : "available");
-                });
+                UpdateReleases.Offer next = UpdateReleases.check(installedVersion, testChannel);
+                post(() -> finishReleaseCheck(next, next == null ? "current" : "available"));
             } catch (UpdateReleases.NoAssetException unavailable) {
-                checkFailed("no_asset");
+                post(() -> finishReleaseCheck(null, "no_asset"));
             } catch (IOException unavailable) {
-                checkFailed("network_error");
+                post(() -> finishReleaseCheck(null, "network_error"));
             }
         });
+    }
+
+    private void finishReleaseCheck(UpdateReleases.Offer next, String nextStatus) {
+        releaseCheckPending = false;
+        if (!acceptReleaseCheckResult) return;
+        if ("network_error".equals(nextStatus) && "available".equals(status)) return;
+        offer = next;
+        change(nextStatus);
     }
 
     void download() {
         if (busy() || offer == null) return;
         UpdateReleases.Offer requested = offer;
+        downloadVersion = requested.version;
         change("downloading");
         worker.execute(() -> stage(null, requested));
     }
@@ -176,10 +207,12 @@ final class AppUpdates {
 
     void resumed() {
         if ("installing".equals(status)) restoreAfterExternal("ready");
+        checkAutomatically();
     }
 
     void close() {
         worker.shutdownNow();
+        releaseWorker.shutdownNow();
     }
 
     private void restoreAfterExternal(String nextStatus) {
@@ -288,13 +321,6 @@ final class AppUpdates {
         }
     }
 
-    private void checkFailed(String failure) {
-        post(() -> {
-            offer = null;
-            change(failure);
-        });
-    }
-
     private void post(Runnable task) {
         activity.runOnUiThread(() -> {
             if (!activity.isDestroyed()) task.run();
@@ -307,6 +333,9 @@ final class AppUpdates {
     }
 
     private void change(String next) {
+        // A background check must not replace a file selection or install state.
+        acceptReleaseCheckResult = false;
+        if (!"downloading".equals(next) && !"verifying".equals(next)) downloadVersion = "";
         status = next;
         writeSnapshot();
         changed.run();
@@ -318,8 +347,9 @@ final class AppUpdates {
             result.put("status", status);
             result.put("installedVersion", installedVersion);
             boolean showOffer = offer != null && ("available".equals(status) || "downloading".equals(status));
-            result.put("version", showOffer ? offer.version : readyVersion);
+            result.put("version", showOffer ? offer.version : downloadVersion.isEmpty() ? readyVersion : downloadVersion);
             result.put("size", showOffer ? offer.size : 0);
+            result.put("canDownload", showOffer && "available".equals(status));
             result.put("canInstall", !readyVersion.isEmpty() && !busy());
             snapshot = result.toString();
         } catch (JSONException impossible) {

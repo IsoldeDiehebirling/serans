@@ -1,6 +1,20 @@
 <resources>
+    <string name="app_name">serans-ate</string>
+    <string name="screen_backend_busy">Wait until the current analysis or authorization finishes before switching capture methods.</string>
+    <string name="screen_backend_root_missing">Root was not found. Use Android screen sharing.</string>
+    <string name="screen_backend_root_title">Use Root screen capture?</string>
+    <string name="screen_backend_root_consent">Each time you start screen analysis, the app captures one frame of the entire screen and sends it to your configured vision model. You may need to grant access in Magisk or another Root manager on first use.</string>
+    <string name="screen_backend_root_use">Use Root</string>
+    <string name="screen_backend_root_selected">Screen analysis now uses Root screen capture.</string>
+    <string name="screen_backend_projection_selected">Screen analysis now uses Android screen sharing.</string>
+    <string name="screen_backend_unlock">Unlock your phone before starting screen analysis.</string>
+    <string name="screen_root_manager_open_failed">Could not open Magisk. Check that the Magisk app is available.</string>
+    <string name="screen_root_notification_failed">Magisk did not confirm the notification setting. Check approval and try again.</string>
     <string name="app_update_package_label">SERANS-ATE update</string>
     <string name="open_privacy_window">Open privacy window</string>
+    <string name="privacy_return_channel">Resume opening the privacy window</string>
+    <string name="privacy_return_title">Return to continue opening the window</string>
+    <string name="privacy_return_hint">Reopen the app to continue this privacy window request.</string>
     <string name="oem_settings_unavailable">Android settings are unavailable.</string>
     <string name="overlay_size_menu">Window size</string>
     <string name="overlay_action_menu">Window menu</string>
@@ -32,6 +46,13 @@
     <string name="overlay_action_cancel">Cancel</string>
     <string name="overlay_action_send">Send</string>
     <string name="overlay_question_required">Enter a question</string>
+    <string name="overlay_question_wait">Wait for the current request to finish.</string>
+    <string name="overlay_question_stop_subtitles">Stop live captions before asking a follow-up question.</string>
+    <string name="overlay_question_unavailable">The follow-up editor could not open. Check overlay permission and try again.</string>
+    <string name="followup_capture_title">Choose how to enter your question</string>
+    <string name="followup_capture_message">This session cannot exclude the editor while preserving the background. Protecting input may block screenshots or leave a black area in recordings. Allowing capture includes the editor and its text for this question only.</string>
+    <string name="followup_capture_protected">Protect input</string>
+    <string name="followup_capture_visible">Allow capture</string>
     <string name="overlay_close_confirmation">Close window confirmation</string>
     <string name="overlay_collapse">Collapse the window</string>
     <string name="overlay_transcribing">Transcribing…</string>

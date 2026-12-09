@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
+import android.content.res.Resources;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
@@ -41,10 +42,12 @@ final class WorkspaceAccess {
             Document.COLUMN_SIZE, Document.COLUMN_FLAGS
     };
 
+    private final Resources resources;
     private final ContentResolver resolver;
     private final SharedPreferences settings;
 
     WorkspaceAccess(Context context) {
+        resources = context.getResources();
         resolver = context.getContentResolver();
         settings = context.getSharedPreferences("serans-workspace", Context.MODE_PRIVATE);
     }
@@ -60,7 +63,7 @@ final class WorkspaceAccess {
         Uri tree = data == null ? null : data.getData();
         if (tree == null || !"content".equals(tree.getScheme()) || !DocumentsContract.isTreeUri(tree)
                 || (data.getFlags() & READ) == 0) {
-            throw new IOException("Android 没有返回可读取的工作区授权。");
+            throw new IOException(resources.getString(R.string.workspace_no_grant));
         }
 
         Uri previous = savedTree();
@@ -73,21 +76,23 @@ final class WorkspaceAccess {
             boolean writable;
             try (Cursor cursor = resolver.query(rootDocument(tree), ROOT_COLUMNS, null, null, null)) {
                 if (cursor == null || !cursor.moveToFirst()) {
-                    throw new IOException("无法打开所选目录。");
+                    throw new IOException(resources.getString(R.string.workspace_open_directory_failed));
                 }
                 label = cursor.getString(0);
                 writable = (newFlags & WRITE) != 0
                         && (cursor.getInt(1) & Document.FLAG_DIR_SUPPORTS_CREATE) != 0;
             }
-            if (!settings.edit().putString(DIRECTORY, tree.toString())
-                    .putString(LABEL, label == null || label.isEmpty() ? "工作区" : label)
-                    .putBoolean(WRITABLE, writable).commit()) {
-                throw new IOException("无法保存工作区授权。");
+            SharedPreferences.Editor editor = settings.edit().putString(DIRECTORY, tree.toString())
+                    .putBoolean(WRITABLE, writable);
+            if (label == null || label.isEmpty()) editor.remove(LABEL);
+            else editor.putString(LABEL, label);
+            if (!editor.commit()) {
+                throw new IOException(resources.getString(R.string.workspace_save_grant_failed));
             }
         } catch (RuntimeException | IOException failure) {
             release(tree, addedFlags);
             if (failure instanceof IOException) throw (IOException) failure;
-            throw new IOException("无法保留所选目录的授权。", failure);
+            throw new IOException(resources.getString(R.string.workspace_retain_grant_failed), failure);
         }
 
         if (previous != null && !previous.equals(tree)) release(previous, persistedFlags(previous));
@@ -98,15 +103,18 @@ final class WorkspaceAccess {
     synchronized JSONObject state() throws JSONException {
         int flags = persistedFlags(savedTree());
         boolean selected = (flags & READ) != 0;
+        String label = selected ? settings.getString(LABEL, resources.getString(R.string.workspace_default_label)) : "";
         return new JSONObject().put("selected", selected)
                 .put("writable", selected && settings.getBoolean(WRITABLE, false) && (flags & WRITE) != 0)
-                .put("label", selected ? settings.getString(LABEL, "工作区") : "");
+                .put("label", label);
     }
 
     synchronized void revoke() throws IOException {
         Uri previous = savedTree();
         release(previous, persistedFlags(previous));
-        if (!settings.edit().clear().commit()) throw new IOException("已撤销系统授权，但无法清除目录设置。");
+        if (!settings.edit().clear().commit()) {
+            throw new IOException(resources.getString(R.string.workspace_clear_grant_failed));
+        }
     }
 
     synchronized JSONObject list() throws IOException, JSONException {
@@ -125,7 +133,7 @@ final class WorkspaceAccess {
                         .put("writable", false));
             }
         } catch (RuntimeException failure) {
-            throw new IOException("无法列出工作区文本文件。", failure);
+            throw new IOException(resources.getString(R.string.workspace_list_files_failed), failure);
         }
         return new JSONObject().put("entries", entries).put("truncated", false);
     }
@@ -141,33 +149,37 @@ final class WorkspaceAccess {
                 }
             }
         } catch (RuntimeException failure) {
-            throw new IOException("无法读取所选文件。", failure);
+            throw new IOException(resources.getString(R.string.workspace_read_file_failed), failure);
         }
-        throw new IOException("该文件已变动，请刷新工作区后重新选择。");
+        throw new IOException(resources.getString(R.string.workspace_file_changed));
     }
 
     synchronized JSONObject saveNewText(String name, String text) throws IOException, JSONException {
         Uri tree = requireTree(true);
         String fileName = validName(name);
         if (text == null || text.length() > MAX_BYTES || text.indexOf('\0') >= 0) {
-            throw new IOException("只可保存不超过 64 KB 的文本。");
+            throw new IOException(resources.getString(R.string.workspace_text_size_limit));
         }
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > MAX_BYTES) throw new IOException("只可保存不超过 64 KB 的文本。");
+        if (bytes.length > MAX_BYTES) {
+            throw new IOException(resources.getString(R.string.workspace_text_size_limit));
+        }
 
         Uri created = null;
         try {
             Uri result = DocumentsContract.createDocument(resolver, rootDocument(tree), "text/plain", fileName);
             if (result == null || !tree.getAuthority().equals(result.getAuthority())) {
-                throw new IOException("文件提供方无法创建新文件。");
+                throw new IOException(resources.getString(R.string.workspace_provider_create_failed));
             }
             String newId = DocumentsContract.getDocumentId(result);
             if (DocumentsContract.getTreeDocumentId(tree).equals(newId)) {
-                throw new IOException("文件提供方没有返回有效的新文件。");
+                throw new IOException(resources.getString(R.string.workspace_provider_invalid_file));
             }
             created = DocumentsContract.buildDocumentUriUsingTree(tree, newId);
             try (OutputStream stream = resolver.openOutputStream(created, "wt")) {
-                if (stream == null) throw new IOException("文件提供方无法写入新文件。");
+                if (stream == null) {
+                    throw new IOException(resources.getString(R.string.workspace_provider_write_failed));
+                }
                 stream.write(bytes);
             }
         } catch (RuntimeException | IOException failure) {
@@ -179,7 +191,7 @@ final class WorkspaceAccess {
                 }
             }
             if (failure instanceof IOException) throw (IOException) failure;
-            throw new IOException("无法保存新的工作区文件。", failure);
+            throw new IOException(resources.getString(R.string.workspace_save_file_failed), failure);
         }
 
         String savedName = fileName;
@@ -218,9 +230,11 @@ final class WorkspaceAccess {
     private Uri requireTree(boolean write) throws IOException {
         Uri tree = savedTree();
         int flags = persistedFlags(tree);
-        if ((flags & READ) == 0) throw new IOException("请先在系统文件选择器授权工作区。");
+        if ((flags & READ) == 0) {
+            throw new IOException(resources.getString(R.string.workspace_grant_required));
+        }
         if (write && ((flags & WRITE) == 0 || !settings.getBoolean(WRITABLE, false))) {
-            throw new IOException("当前工作区只有查看权限。");
+            throw new IOException(resources.getString(R.string.workspace_read_only));
         }
         return tree;
     }
@@ -228,7 +242,9 @@ final class WorkspaceAccess {
     private Cursor listChildren(Uri tree) throws IOException {
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
         Cursor cursor = resolver.query(children, FILE_COLUMNS, null, null, null);
-        if (cursor == null) throw new IOException("文件提供方没有返回目录内容。");
+        if (cursor == null) {
+            throw new IOException(resources.getString(R.string.workspace_provider_empty_directory));
+        }
         return cursor;
     }
 
@@ -256,29 +272,35 @@ final class WorkspaceAccess {
 
     private String readUtf8(Uri document) throws IOException {
         try (InputStream stream = resolver.openInputStream(document)) {
-            if (stream == null) throw new IOException("文件提供方没有返回文件内容。");
+            if (stream == null) {
+                throw new IOException(resources.getString(R.string.workspace_provider_empty_file));
+            }
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             int count;
             while ((count = stream.read(buffer)) != -1) {
-                if (bytes.size() + count > MAX_BYTES) throw new IOException("所选文件超过 64 KB。");
+                if (bytes.size() + count > MAX_BYTES) {
+                    throw new IOException(resources.getString(R.string.workspace_file_size_limit));
+                }
                 bytes.write(buffer, 0, count);
             }
             String text = StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
-            if (text.indexOf('\0') >= 0) throw new IOException("所选文件不是可读文本。");
+            if (text.indexOf('\0') >= 0) {
+                throw new IOException(resources.getString(R.string.workspace_file_not_text));
+            }
             return text.startsWith("\ufeff") ? text.substring(1) : text;
         } catch (java.nio.charset.CharacterCodingException failure) {
-            throw new IOException("请选择 UTF-8 编码的文本文件。", failure);
+            throw new IOException(resources.getString(R.string.workspace_file_not_utf8), failure);
         }
     }
 
-    private static String validName(String input) throws IOException {
+    private String validName(String input) throws IOException {
         String name = input == null ? "" : input.trim();
         if (name.isEmpty() || name.length() > 96 || name.startsWith(".") || name.contains("/")
                 || name.contains("\\") || name.codePoints().anyMatch(Character::isISOControl)) {
-            throw new IOException("请输入有效的文本文件名。");
+            throw new IOException(resources.getString(R.string.workspace_invalid_file_name));
         }
         return name.toLowerCase(Locale.ROOT).endsWith(".txt") ? name : name + ".txt";
     }

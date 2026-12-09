@@ -1,11 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.seransate"
-    android:versionCode="36" android:versionName="0.20.13">
+    android:versionCode="64" android:versionName="0.20.36">
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -26,7 +27,7 @@
         <provider android:name="local.seransate.UpdateFileProvider" android:authorities="local.seransate.updates"
             android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".SplashActivity" android:exported="true"
-            android:theme="@style/IsoldeTheme" android:screenOrientation="portrait">
+            android:theme="@style/SeransLaunchTheme" android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -37,12 +38,20 @@
             android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"
             android:theme="@android:style/Theme.NoDisplay" />
         <activity android:name=".ProbeActivity" android:exported="true" android:launchMode="singleTop" />
+        <activity android:name=".FollowUpActivity" android:exported="false"
+            android:taskAffinity="local.seransate.followup" android:excludeFromRecents="true"
+            android:theme="@style/FollowUpTheme" />
         <service android:name=".PrivacyWindowTileService" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:icon="@drawable/ic_privacy_tile" android:label="@string/open_privacy_window">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+        </service>
+        <service android:name=".OverlayService" android:exported="false" android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a user-requested floating window visible after the settings task leaves the foreground" />
         </service>
         <service android:name=".ScreenCaptureService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
